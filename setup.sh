@@ -135,7 +135,9 @@ fi
 # Recording file names, the panel's "today" and the timeline use the server's
 # clock, so it must be the cameras' local time, not UTC.
 cur_tz=$(timedatectl show -p Timezone --value 2>/dev/null || cat /etc/timezone 2>/dev/null || echo UTC)
-if [[ -n "${TZ_NAME:-}" || "$cur_tz" == "UTC" || "$cur_tz" == "Etc/UTC" ]]; then
+if [[ "${TZ_NAME:-}" == "keep" ]]; then
+  log "zona waktu dibiarkan: $cur_tz"
+elif [[ -n "${TZ_NAME:-}" || "$cur_tz" == "UTC" || "$cur_tz" == "Etc/UTC" ]]; then
   ask TZ_NAME "Zona waktu (WIB Asia/Jakarta, WITA Asia/Makassar, WIT Asia/Jayapura)" "Asia/Jakarta"
   if [[ -f "/usr/share/zoneinfo/$TZ_NAME" ]]; then
     timedatectl set-timezone "$TZ_NAME" 2>/dev/null || ln -sf "/usr/share/zoneinfo/$TZ_NAME" /etc/localtime
