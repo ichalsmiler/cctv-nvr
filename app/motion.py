@@ -714,8 +714,9 @@ class Detector:
         once a frame is unambiguous.
         """
         if person is None:
-            return None, []
+            return None, [], None
         best, best_boxes, best_path = -1.0, [], cand
+        vbest = (0.0, None, [])
         extra = []
         try:
             for k in range(PERSON_FRAMES):
@@ -729,7 +730,12 @@ class Detector:
                         break
                     extra.append(path)
                 with _person_lock:
-                    found = person.detect(path)
+                    if hasattr(person, "detect_all"):
+                        found, vfound, _ = person.detect_all(path)
+                    else:
+                        found, vfound = person.detect(path), []
+                if vfound and vfound[0]["score"] > vbest[0]:
+                    vbest = (vfound[0]["score"], vfound[0]["label"], vfound)
                 score = found[0]["score"] if found else 0.0
                 if score >= person.CONF and best < person.CONF:
                     # wake the PTZ tracker now, not after the remaining
@@ -741,7 +747,7 @@ class Detector:
                     break
         except Exception as e:
             log(f"deteksi orang gagal: {str(e)[:120]}")
-            return None, []
+            return None, [], None
         if best_path != cand:
             os.replace(best_path, cand)
         for p in extra:
@@ -749,13 +755,13 @@ class Detector:
                 os.unlink(p)
             except OSError:
                 pass
-        return round(max(best, 0.0), 3), best_boxes
+        return round(max(best, 0.0), 3), best_boxes, vbest
 
     def _save_evidence_inner(self, now, reason, cand, t0):
         if not grab_snapshot(cand):
             return
         snap_ms = (time.time() - t0) * 1000
-        pscore, pboxes = self._person_check(cand, t0)
+        pscore, pboxes, vbest = self._person_check(cand, t0)
 
         # Serialise: this reads and writes self.last_good.
         with self.evidence_lock:
@@ -791,15 +797,26 @@ class Detector:
                 # person: best YOLOX score over the checked frames (0 = none)
                 ev["person"] = pscore
                 ev["boxes"] = [b["box"] for b in pboxes[:5]]
+            if vbest is not None:
+                # vehicle: best YOLOX vehicle score (0 = none), its label
+                ev["vehicle"] = round(vbest[0], 3)
+                if vbest[1]:
+                    ev["vehicle_label"] = vbest[1]
+                    ev["vboxes"] = [b["box"] for b in vbest[2][:5]]
             with open(EVENTS, "a", encoding="utf-8") as fh:
                 fh.write(json.dumps(ev) + "\n")
             log(f"motion tersimpan -> {name} (snapshot {snap_ms:.0f} ms, "
-                f"piksel berubah {changed}, orang {pscore})")
+                f"piksel berubah {changed}, orang {pscore}, "
+                f"kendaraan {ev.get('vehicle_label') or ev.get('vehicle')})")
             trim_events()
             self.last_good = path
         is_person = pscore is not None and pscore >= person.CONF
-        if is_person:
+        is_vehicle = bool(vbest and vbest[1])
+        # NOTIFY_ON: person (default) | vehicle | both | all (every motion)
+        if is_person and NOTIFY_ON in ("person", "both", "all"):
             notify(path, f"{CAM_LABEL}Orang terdeteksi {ev['time']}")
+        elif is_vehicle and NOTIFY_ON in ("vehicle", "both", "all"):
+            notify(path, f"{CAM_LABEL}Kendaraan terdeteksi ({vbest[1]}) {ev['time']}")
         elif NOTIFY_ON == "all" or pscore is None:
             notify(path, f"{CAM_LABEL}Gerakan terdeteksi {ev['time']}")
 

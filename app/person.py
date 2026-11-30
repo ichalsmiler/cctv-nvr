@@ -21,6 +21,7 @@ Model: yolox_nano.onnx from the official YOLOX release 0.1.1rc0 (Apache-2.0),
 """
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -28,8 +29,27 @@ import time
 
 import numpy as np
 
-MODEL = os.environ.get("PERSON_MODEL", "/opt/cctv/models/yolox_nano.onnx")
-SIZE = 416
+MODEL_DIR = os.environ.get("PERSON_MODEL_DIR", "/opt/cctv/models")
+# Most accurate model present wins unless PERSON_MODEL names one. Measured on
+# the nvr box (2 x86 cores): nano 416 px ~0.1 s, tiny 416 px, s 640 px.
+_PREFER = ("yolox_s", "yolox_tiny", "yolox_nano")
+
+
+def _pick_model():
+    want = os.environ.get("PERSON_MODEL")
+    if want:
+        return want
+    for name in _PREFER:
+        p = os.path.join(MODEL_DIR, name + ".onnx")
+        if os.path.exists(p):
+            return p
+    return os.path.join(MODEL_DIR, "yolox_nano.onnx")
+
+
+MODEL = _pick_model()
+# Input size of the official YOLOX ONNX exports: nano/tiny 416, s/m/l/x 640.
+SIZE = int(os.environ.get("PERSON_SIZE") or
+           (416 if re.search(r"yolox_(nano|tiny)", os.path.basename(MODEL)) else 640))
 # Calibrated on 32 real event photos from this camera: every frame scoring
 # 0.18-0.30 showed a real but partial person (an arm on the chair, legs at the
 # edge, someone backlit in the doorway), while the empty frames -- a swivelling
@@ -179,16 +199,19 @@ def detect_bgr(frame, conf=None):
     return _infer(img, 1.0, nw, nh, conf)
 
 
-def _infer(img, r, w, h, conf):
+def _run(img):
     x = img.transpose(2, 0, 1)[None].astype(np.float32)
     sess = _session()
-    out = sess.run(None, {sess.get_inputs()[0].name: x})[0][0]
-    out = _decode(out)
-    scores = out[:, 4] * out[:, 5]            # objectness x P(person)
+    return _decode(sess.run(None, {sess.get_inputs()[0].name: x})[0][0])
+
+
+def _pick(out, scores, r, w, h, conf, max_area, labels=None):
+    """Boxes scoring >= conf after NMS, as fractions of the picture."""
     m = scores >= conf
     if not m.any():
         return []
     b, sc = out[m, :4], scores[m]
+    lab = labels[m] if labels is not None else None
     boxes = np.stack([b[:, 0] - b[:, 2] / 2, b[:, 1] - b[:, 3] / 2,
                       b[:, 0] + b[:, 2] / 2, b[:, 1] + b[:, 3] / 2], 1) / r
     res = []
@@ -196,10 +219,46 @@ def _infer(img, r, w, h, conf):
         x0, y0, x1, y1 = (float(v) for v in boxes[i])
         box = [round(max(0.0, x0 / w), 4), round(max(0.0, y0 / h), 4),
                round(min(1.0, x1 / w), 4), round(min(1.0, y1 / h), 4)]
-        if (box[2] - box[0]) * (box[3] - box[1]) > MAX_AREA:
+        if (box[2] - box[0]) * (box[3] - box[1]) > max_area:
             continue
-        res.append({"score": round(float(sc[i]), 3), "box": box})
+        d = {"score": round(float(sc[i]), 3), "box": box}
+        if lab is not None:
+            d["label"] = VEHICLES[int(lab[i])]
+        res.append(d)
     return res
+
+
+def _infer(img, r, w, h, conf):
+    out = _run(img)
+    return _pick(out, out[:, 4] * out[:, 5], r, w, h, conf, MAX_AREA)   # objectness x P(person)
+
+
+# ---- vehicles ------------------------------------------------------------
+# Same model, same pass: COCO classes 1 bicycle, 2 car, 3 motorcycle, 5 bus,
+# 7 truck. Output column = 5 + class. Not calibrated on this camera yet (it
+# looks into a lab); 0.35 by day / 0.5 on the IR picture are cautious starts.
+VEHICLES = {1: "sepeda", 2: "mobil", 3: "motor", 5: "bus", 7: "truk"}
+_VCLS = np.array(sorted(VEHICLES))
+VEHICLE_CONF = float(os.environ.get("VEHICLE_CONF", "0.35"))
+VEHICLE_CONF_IR = float(os.environ.get("VEHICLE_CONF_IR", "0.5"))
+VEHICLE_MAX_AREA = 0.9     # a car close to the lens may fill the frame
+
+
+def detect_all(path):
+    """(persons, vehicles, ir) for a JPEG with one model run.
+
+    vehicles: [{"score", "box", "label"}] best first, label in VEHICLES.
+    """
+    img, r, w, h = _load(path)
+    ir = is_ir(img[:h, :w])
+    out = _run(img)
+    persons = _pick(out, out[:, 4] * out[:, 5], r, w, h, CONF_IR if ir else CONF, MAX_AREA)
+    cls = out[:, 5 + _VCLS]
+    best = cls.argmax(1)
+    vs = out[:, 4] * cls[np.arange(len(cls)), best]
+    vehicles = _pick(out, vs, r, w, h, VEHICLE_CONF_IR if ir else VEHICLE_CONF,
+                     VEHICLE_MAX_AREA, labels=_VCLS[best])
+    return persons, vehicles, ir
 
 
 def relabel_ir(motion_dir):

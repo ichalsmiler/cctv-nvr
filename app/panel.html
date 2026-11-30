@@ -168,6 +168,7 @@ button.chip{cursor:pointer;min-height:28px}
 .tl-mb.gm{background:var(--track)}
 /* person boxes on thumbnails (fractions of the photo) */
 .pbox{position:absolute;border:2px solid var(--ok);border-radius:3px;pointer-events:none;box-shadow:0 0 0 1px rgba(0,0,0,.4)}
+.pbox.vbox{border-color:#f5a524}   /* vehicles: amber, people keep the green */
 .clip.bad{color:var(--muted);cursor:not-allowed;text-decoration:line-through}
 .tl-head{position:absolute;top:20px;width:2px;height:56px;background:var(--ink);pointer-events:none}
 .tl-head span{position:absolute;bottom:30px;left:1px;transform:translateX(-50%);padding:2px 7px;border-radius:5px;
@@ -230,6 +231,23 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
 dialog h2{margin:0 0 12px;font-size:18px}
 .st{display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--line);font-size:13px}
 .st span:last-child{font-weight:700}
+.tgf label{display:block;font-size:13px;font-weight:600;margin:10px 0 4px}
+.tgf label.st{display:flex;align-items:center}
+.tgf input:not([type=checkbox]),.tgf select{width:100%;box-sizing:border-box;padding:9px 11px;border:1px solid var(--line);
+  border-radius:10px;background:var(--card);color:var(--ink);font:inherit;font-size:14px}
+.tgf input:focus-visible,.tgf select:focus-visible{outline:2px solid var(--ink);outline-offset:1px}
+.tgrow{display:flex;gap:8px}
+.tgchats{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.tgchats button{font-size:12px}
+.camlist{display:flex;flex-direction:column;gap:8px;max-height:50vh;overflow:auto}
+.camrow{display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:12px;
+  background:transparent;color:var(--ink);font:inherit;text-align:left;cursor:pointer;width:100%;box-sizing:border-box}
+.camrow:hover{background:rgba(127,127,127,.08)}
+.camrow:focus-visible{outline:2px solid var(--ink);outline-offset:1px}
+.camrow b{display:block;font-size:14px}
+.camrow .muted{font-size:12px}
+.camdot{width:8px;height:8px;border-radius:50%;flex:none;background:var(--muted)}
+.camdot.on{background:#1a9c4a}
 .meter{height:8px;border-radius:4px;background:var(--chip);margin-top:12px;overflow:hidden}
 .meter div{height:8px;background:var(--accent)}
 dialog.wide{width:min(900px,96vw)}
@@ -281,6 +299,7 @@ dialog.wide{width:min(900px,96vw)}
       <button type="button" class="pill on" id="tabAll" onclick="setFilter('all')">Semua</button>
       <button type="button" class="pill" id="tabMot" onclick="setFilter('motion')">Ada gerakan</button>
       <button type="button" class="pill" id="tabPer" onclick="setFilter('person')" title="hanya kejadian yang fotonya berisi orang (YOLOX)">Ada orang</button>
+      <button type="button" class="pill" id="tabVeh" onclick="setFilter('vehicle')" title="hanya kejadian yang fotonya berisi mobil, motor, sepeda, bus atau truk (YOLOX)">Ada kendaraan</button>
       <span class="ml"></span>
       <button type="button" class="pill warn" id="warnChip" hidden onclick="openSys()"></button>
       <div class="camseg" id="camSeg" role="group" aria-label="Pilih kamera" hidden></div>
@@ -414,7 +433,91 @@ dialog.wide{width:min(900px,96vw)}
     <button type="button" class="pill light" style="border:1px solid var(--line)" onclick="homeSave()">Simpan posisi sekarang</button>
   </div>
   <button type="button" class="pill light" style="margin-top:12px;width:100%;border:1px solid var(--line)" onclick="document.getElementById('sys').close();openZones()">Atur zona deteksi gerak…</button>
+  <button type="button" class="pill light" style="margin-top:8px;width:100%;border:1px solid var(--line)" onclick="document.getElementById('sys').close();openCams()">Kelola kamera…</button>
+  <button type="button" class="pill light" style="margin-top:8px;width:100%;border:1px solid var(--line)" onclick="document.getElementById('sys').close();openTg()">Notifikasi Telegram…</button>
   <button type="button" class="dbtn" onclick="document.getElementById('sys').close()">Tutup</button>
+</dialog>
+
+<dialog id="camDlg" aria-labelledby="camTitle">
+  <div id="camListView">
+    <h2 id="camTitle">Kelola kamera</h2>
+    <div id="camList" class="camlist"><div class="empty">memuat…</div></div>
+    <button type="button" class="pill on" style="width:100%;margin-top:12px" onclick="camEdit(null)">+ Tambah kamera</button>
+    <button type="button" class="dbtn" onclick="$('#camDlg').close()">Tutup</button>
+  </div>
+  <form id="camForm" class="tgf" hidden onsubmit="event.preventDefault();camSave()">
+    <h2 id="camFormTitle">Tambah kamera</h2>
+    <label for="cfName">Nama</label>
+    <input id="cfName" maxlength="40" required placeholder="misal Lab Komputer 1">
+    <label for="cfKind">Jenis</label>
+    <select id="cfKind" onchange="camKindDefaults()"></select>
+    <label for="cfIp">IP kamera</label>
+    <input id="cfIp" required spellcheck="false" autocomplete="off" placeholder="192.168.110.x">
+    <div class="tgrow">
+      <div style="flex:1"><label for="cfUser">Username</label><input id="cfUser" autocomplete="off" spellcheck="false"></div>
+      <div style="flex:1"><label for="cfPass">Password</label><input id="cfPass" type="password" autocomplete="new-password"></div>
+    </div>
+    <div class="muted" id="cfPassHint"></div>
+    <details id="cfAdv" style="margin-top:8px">
+      <summary class="muted" style="cursor:pointer">Pengaturan lanjutan</summary>
+      <div class="tgrow">
+        <div style="flex:1"><label for="cfRtspPort">Port RTSP</label><input id="cfRtspPort" type="number" min="1" max="65535"></div>
+        <div style="flex:1"><label for="cfOnvifPort">Port ONVIF</label><input id="cfOnvifPort" type="number" min="1" max="65535"></div>
+      </div>
+      <label for="cfMain">Path stream utama (HD)</label>
+      <input id="cfMain" spellcheck="false" placeholder="/Streaming/Channels/101">
+      <label for="cfSub">Path substream (SD)</label>
+      <input id="cfSub" spellcheck="false" placeholder="/Streaming/Channels/102">
+    </details>
+    <label class="st" style="cursor:pointer;border:0;padding:12px 0 0"><span>Kamera bisa digerakkan (PTZ)</span><input type="checkbox" id="cfPtz" style="width:20px;height:20px"></label>
+    <label class="st" style="cursor:pointer;border:0;padding:8px 0 0"><span>Sembunyikan logo di pojok kiri atas</span><input type="checkbox" id="cfLogo" style="width:20px;height:20px"></label>
+    <div class="muted" id="camMsg" role="status" aria-live="polite" style="min-height:18px;margin:10px 0 6px"></div>
+    <div class="zbar">
+      <button type="button" class="pill light" style="border:1px solid var(--line)" onclick="camTest()">Tes koneksi</button>
+      <span class="ml"></span>
+      <button type="button" class="pill light" style="border:1px solid var(--line)" onclick="camShowList()">Kembali</button>
+      <button type="submit" class="pill on" id="camSaveBtn">Simpan</button>
+    </div>
+    <button type="button" class="dbtn" id="camDelBtn" hidden style="color:#d33" onclick="camDelete()">Hapus kamera ini</button>
+  </form>
+</dialog>
+
+<dialog id="tgDlg" aria-labelledby="tgTitle">
+  <h2 id="tgTitle">Notifikasi Telegram</h2>
+  <p class="muted" style="margin:0 0 12px">Foto bukti dikirim ke Telegram saat kamera mendeteksi orang. Buat bot lewat <b>@BotFather</b> (<code>/newbot</code>), lalu kirim satu pesan ke bot itu.</p>
+  <form id="tgForm" class="tgf" onsubmit="event.preventDefault();tgSave()">
+    <label for="tgToken">Token bot</label>
+    <input id="tgToken" type="password" autocomplete="off" spellcheck="false" placeholder="123456789:AAH…">
+    <div class="muted" id="tgTokenHint"></div>
+
+    <label for="tgChat">Chat ID</label>
+    <div class="tgrow">
+      <input id="tgChat" inputmode="numeric" autocomplete="off" spellcheck="false" placeholder="misal 123456789 atau -100…">
+      <button type="button" class="pill light" style="border:1px solid var(--line);white-space:nowrap" onclick="tgFind()">Cari</button>
+    </div>
+    <div id="tgChats" class="tgchats"></div>
+
+    <label for="tgOn">Kirim saat</label>
+    <select id="tgOn">
+      <option value="person">Ada orang terdeteksi</option>
+      <option value="vehicle">Ada kendaraan terdeteksi</option>
+      <option value="both">Ada orang atau kendaraan</option>
+      <option value="all">Setiap gerakan</option>
+    </select>
+
+    <label for="tgGap">Jeda minimal antar notifikasi (detik)</label>
+    <input id="tgGap" type="number" min="10" max="3600" step="10" value="120">
+
+    <label class="st" style="cursor:pointer;border:0;padding:12px 0 4px"><span>Notifikasi aktif</span><input type="checkbox" id="tgEnabled" style="width:20px;height:20px" checked></label>
+
+    <div class="muted" id="tgMsg" role="status" aria-live="polite" style="min-height:18px;margin:6px 0"></div>
+    <div class="zbar">
+      <button type="button" class="pill light" style="border:1px solid var(--line)" onclick="tgTest()">Kirim tes</button>
+      <span class="ml"></span>
+      <button type="button" class="pill light" style="border:1px solid var(--line)" onclick="$('#tgDlg').close()">Batal</button>
+      <button type="submit" class="pill on" id="tgSaveBtn">Simpan</button>
+    </div>
+  </form>
 </dialog>
 
 <dialog id="zonesDlg" class="wide" aria-labelledby="zTitle">
@@ -543,6 +646,147 @@ function openSys(){
 }
 
 // ---------------------------------------------------------------------------
+// Telegram notification settings (global, not per camera). The server keeps
+// the token; the form only shows a hint and sends a new one when typed.
+// ---------------------------------------------------------------------------
+async function tgPost(p, body){
+  try{
+    const r = await fetch(p, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body || {})});
+    return await r.json().catch(() => ({ok:false, error:'HTTP ' + r.status}));
+  }catch(e){ return {ok:false, error:'server tidak menjawab'}; }
+}
+function tgSay(t, bad){ const m = $('#tgMsg'); m.textContent = t || ''; m.style.color = bad ? '#d33' : ''; }
+function tgForm(){
+  return { token: $('#tgToken').value.trim(), chat_id: $('#tgChat').value.trim(),
+           on: $('#tgOn').value, gap: Number($('#tgGap').value || 120), enabled: $('#tgEnabled').checked };
+}
+async function openTg(){
+  tgSay(''); $('#tgChats').innerHTML = ''; $('#tgToken').value = '';
+  $('#tgDlg').showModal();
+  const j = await fetch('/api/notify').then(r => r.json()).catch(() => null);
+  if(!j){ tgSay('Gagal memuat pengaturan', true); return; }
+  $('#tgTokenHint').textContent = j.token_set ? 'Tersimpan: ' + j.token_hint + ' · kosongkan untuk tetap memakai token ini' : 'Belum ada token';
+  $('#tgChat').value = j.chat_id || '';
+  $('#tgOn').value = j.on || 'person';
+  $('#tgGap').value = j.gap || 120;
+  $('#tgEnabled').checked = j.enabled !== false;
+}
+async function tgFind(){
+  tgSay('Mencari chat yang pernah mengirim pesan ke bot…');
+  const j = await tgPost('/api/notify/chats', {token: $('#tgToken').value.trim()});
+  if(!j.ok){ tgSay(j.error || 'Gagal', true); return; }
+  if(!j.chats.length){ tgSay('Belum ada chat. Kirim satu pesan ke bot (atau di grup yang berisi bot), lalu klik Cari lagi.', true); return; }
+  tgSay('Pilih chat tujuan:');
+  $('#tgChats').innerHTML = j.chats.map(c =>
+    `<button type="button" class="pill light" style="border:1px solid var(--line)" data-id="${esc(c.id)}">${esc(c.name)} · ${esc(c.type)} · ${esc(c.id)}</button>`).join('');
+  $('#tgChats').querySelectorAll('button').forEach(b => b.onclick = () => {
+    $('#tgChat').value = b.dataset.id; $('#tgChats').innerHTML = ''; tgSay('Chat ID diisi. Klik Kirim tes atau Simpan.');
+  });
+}
+async function tgTest(){
+  tgSay('Mengirim pesan tes…');
+  const f = tgForm();
+  const j = await tgPost('/api/notify/test', {token: f.token, chat_id: f.chat_id});
+  tgSay(j.ok ? 'Terkirim. Cek Telegram.' : (j.error || 'Gagal'), !j.ok);
+}
+// ---------------------------------------------------------------------------
+// Camera management (Sistem -> Kelola kamera). Saving restarts go2rtc and the
+// per-camera services on the box, then the panel reloads the camera list.
+// ---------------------------------------------------------------------------
+let CAMMAN = null, camCur = null;
+function camSay(t, bad){ const m = $('#camMsg'); m.textContent = t || ''; m.style.color = bad ? '#d33' : ''; }
+function camShowList(){ $('#camForm').hidden = true; $('#camListView').hidden = false; }
+async function openCams(){
+  camShowList(); $('#camDlg').showModal();
+  $('#camList').innerHTML = '<div class="empty">memuat…</div>';
+  CAMMAN = await fetch('/api/cameras/manage').then(r => r.json()).catch(() => null);
+  if(!CAMMAN){ $('#camList').innerHTML = '<div class="empty">Gagal memuat daftar kamera</div>'; return; }
+  const online = {};
+  ((typeof lastStatus !== 'undefined' && lastStatus && lastStatus.cameras) || []).forEach(c => online[c.id] = c.camera);
+  $('#cfKind').innerHTML = Object.entries(CAMMAN.kinds).map(([k, v]) => `<option value="${esc(k)}">${esc(v.label)}</option>`).join('');
+  $('#camList').innerHTML = CAMMAN.items.map(c => {
+    const kind = (CAMMAN.kinds[c.kind] || {}).label || c.kind;
+    const st = online[c.id] === undefined ? '' : online[c.id] ? 'on' : '';
+    return `<button type="button" class="camrow" data-id="${esc(c.id)}">
+      <span class="camdot ${st}" title="${st ? 'online' : 'status belum diketahui / offline'}"></span>
+      <span style="flex:1;min-width:0"><b>${esc(c.name)}</b><span class="muted">${esc(kind)} · ${esc(c.ip || 'IP belum diisi')}${c.legacy ? ' · kamera utama' : ''}</span></span>
+      <span class="muted">Ubah ›</span></button>`;
+  }).join('') || '<div class="empty">Belum ada kamera</div>';
+  $('#camList').querySelectorAll('.camrow').forEach(b => b.onclick = () => camEdit(CAMMAN.items.find(c => c.id === b.dataset.id)));
+}
+function camKindDefaults(force){
+  const k = CAMMAN.kinds[$('#cfKind').value]; if(!k) return;
+  if(force || !camCur){
+    $('#cfRtspPort').value = k.rtsp_port; $('#cfOnvifPort').value = k.onvif_port;
+    $('#cfMain').value = k.main; $('#cfSub').value = k.sub;
+    if(!$('#cfUser').value) $('#cfUser').value = k.user;
+  }
+  $('#cfAdv').open = $('#cfKind').value === 'custom';
+}
+function camEdit(c){
+  camCur = c; camSay('');
+  $('#camListView').hidden = true; $('#camForm').hidden = false;
+  $('#camFormTitle').textContent = c ? 'Ubah ' + c.name : 'Tambah kamera';
+  $('#cfName').value = c ? c.name : '';
+  $('#cfKind').value = c ? c.kind : 'ezviz';
+  $('#cfKind').disabled = !!(c && c.legacy);
+  $('#cfIp').value = c ? c.ip : '';
+  $('#cfUser').value = c ? c.user : '';
+  $('#cfPass').value = '';
+  $('#cfPassHint').textContent = c && c.pass_set ? 'Password tersimpan · kosongkan untuk tetap memakainya' : 'Ezviz: verification code di stiker kamera. V380 biasanya tanpa password.';
+  $('#cfPtz').checked = c ? c.ptz !== false : true;
+  $('#cfLogo').checked = c ? !!c.hide_logo : false;
+  if(c){
+    $('#cfRtspPort').value = c.rtsp_port; $('#cfOnvifPort').value = c.onvif_port;
+    $('#cfMain').value = c.rtsp_main; $('#cfSub').value = c.rtsp_sub;
+    $('#cfAdv').open = c.kind === 'custom';
+  } else camKindDefaults(true);
+  $('#camDelBtn').hidden = !c || c.legacy;
+  $('#cfName').focus();
+}
+function camBody(){
+  return { id: camCur ? camCur.id : '', name: $('#cfName').value.trim(), kind: $('#cfKind').value,
+    ip: $('#cfIp').value.trim(), user: $('#cfUser').value.trim(), password: $('#cfPass').value,
+    rtsp_port: Number($('#cfRtspPort').value), onvif_port: Number($('#cfOnvifPort').value),
+    rtsp_main: $('#cfMain').value.trim(), rtsp_sub: $('#cfSub').value.trim(),
+    ptz: $('#cfPtz').checked, hide_logo: $('#cfLogo').checked };
+}
+async function camTest(){
+  camSay('Menghubungi kamera…');
+  const j = await tgPost('/api/cameras/test', camBody());
+  camSay(j.ok ? 'Tersambung: ' + j.info : (j.error || 'Gagal'), !j.ok);
+}
+function camReloadSoon(text){
+  camSay(text + ' Memuat ulang panel…');
+  setTimeout(() => location.reload(), 6000);
+}
+async function camSave(){
+  const btn = $('#camSaveBtn'); btn.disabled = true;
+  camSay('Menyimpan dan memulai ulang layanan kamera…');
+  const j = await tgPost('/api/cameras/save', camBody());
+  if(!j.ok){ btn.disabled = false; camSay(j.error || 'Gagal menyimpan', true); return; }
+  camReloadSoon('Tersimpan.');
+}
+async function camDelete(){
+  if(!camCur || !confirm(`Hapus kamera "${camCur.name}"?\n\nRekaman lamanya tetap ada di disk sampai terhapus otomatis oleh retensi.`)) return;
+  camSay('Menghapus…');
+  const j = await tgPost('/api/cameras/delete', {id: camCur.id});
+  if(!j.ok){ camSay(j.error || 'Gagal menghapus', true); return; }
+  camReloadSoon('Kamera dihapus.');
+}
+
+async function tgSave(){
+  const btn = $('#tgSaveBtn'); btn.disabled = true; tgSay('Menyimpan…');
+  const j = await tgPost('/api/notify', tgForm());
+  btn.disabled = false;
+  if(!j.ok){ tgSay(j.error || 'Gagal menyimpan', true); return; }
+  $('#tgToken').value = '';
+  $('#tgTokenHint').textContent = j.token_set ? 'Tersimpan: ' + j.token_hint : 'Belum ada token';
+  tgSay(!j.token_set || !j.chat_id ? 'Tersimpan, tapi notifikasi baru jalan setelah token dan chat ID diisi.'
+        : j.enabled ? 'Tersimpan. Deteksi gerak dimulai ulang dengan pengaturan baru.' : 'Tersimpan. Notifikasi dijeda.');
+}
+
+// ---------------------------------------------------------------------------
 // Motion zones: rectangles (fractions of the frame) the detector ignores.
 // Drawn over the newest evidence frame, which is the very picture the
 // detector analyses (substream, same 16:9 framing).
@@ -633,21 +877,24 @@ async function loadDay(){
   if(day !== S.day || cam !== CAM) return;   // another day/camera picked meanwhile
   S.clips = r.items || [];
   S.events = e.items || [];
-  S.clips.forEach(c => { c.s = sod(c.start); c.motion = 0; c.person = 0; });
+  S.clips.forEach(c => { c.s = sod(c.start); c.motion = 0; c.person = 0; c.vehicle = 0; });
   const perMin = {};
   S.clips.forEach(c => { const k = c.start.slice(0, 5); perMin[k] = (perMin[k] || 0) + 1; });
   S.clips.forEach(c => { c.dup = perMin[c.start.slice(0, 5)] > 1; });
   S.events.forEach(ev => {
     ev.s = sod(ev.time);
     const c = clipAt(ev.s);
-    if(c){ c.motion++; if(ev.is_person) c.person++; }
+    if(c){ c.motion++; if(ev.is_person) c.person++; if(ev.is_vehicle) c.vehicle++; }
   });
   S.persons = S.events.filter(ev => ev.is_person).length;
+  S.vehicles = S.events.filter(ev => ev.is_vehicle).length;
   renderDayHeader(); renderTimeline(); renderStrip(); renderClips(); renderEvents();
 }
 // Which clips and events the current tab shows.
-function clipMatches(c){ return S.filter === 'all' || (S.filter === 'person' ? c.person > 0 : c.motion > 0); }
-function shownEvents(){ return S.filter === 'person' ? S.events.filter(ev => ev.is_person) : S.events; }
+function clipMatches(c){ return S.filter === 'all' || (S.filter === 'person' ? c.person > 0 : S.filter === 'vehicle' ? c.vehicle > 0 : c.motion > 0); }
+function shownEvents(){ return S.filter === 'person' ? S.events.filter(ev => ev.is_person) : S.filter === 'vehicle' ? S.events.filter(ev => ev.is_vehicle) : S.events; }
+// Empty-list text per tab.
+function emptyText(today){ return S.filter === 'person' ? 'belum ada orang terdeteksi' + (today ? ' hari ini' : '') : S.filter === 'vehicle' ? 'belum ada kendaraan terdeteksi' + (today ? ' hari ini' : '') : null; }
 function selectDay(k){
   if(k === S.day) return;
   S.day = k; S.hour = null; S.center = null; S.evSel = null;
@@ -657,9 +904,9 @@ function renderDayHeader(){
   const [y, mo, d] = S.day.split('-').map(Number);
   const dt = new Date(y, mo - 1, d);
   $('#dayTitle').textContent = (isToday() ? 'Hari ini, ' : HARI[dt.getDay()] + ', ') + d + ' ' + BULAN[mo - 1];
-  $('#dayCount').textContent = `${S.clips.length} klip · ${S.events.length} gerakan · ${S.persons || 0} dengan orang`;
+  $('#dayCount').textContent = `${S.clips.length} klip · ${S.events.length} gerakan · ${S.persons || 0} dengan orang` + (S.vehicles ? ` · ${S.vehicles} kendaraan` : '');
   const n = shownEvents().length;
-  $('#feedCount').textContent = n ? n + (S.filter === 'person' ? ' orang' : ' kejadian') : '';
+  $('#feedCount').textContent = n ? n + (S.filter === 'person' ? ' orang' : S.filter === 'vehicle' ? ' kendaraan' : ' kejadian') : '';
 }
 function clipAt(s){
   // segments are ~120 s; a clip "covers" s if it started at most 125 s before
@@ -770,23 +1017,25 @@ function setFilter(f){
   $('#tabAll').classList.toggle('on', f === 'all');
   $('#tabMot').classList.toggle('on', f === 'motion');
   $('#tabPer').classList.toggle('on', f === 'person');
+  $('#tabVeh').classList.toggle('on', f === 'vehicle');
   S.evSel = null;
   renderDayHeader(); renderTimeline(); renderStrip(); renderClips(); renderEvents();
 }
 // Person boxes over a thumbnail (fractions of the photo).
 function boxesHtml(ev){
-  return (ev.boxes || []).map(b => `<span class="pbox" style="left:${b[0]*100}%;top:${b[1]*100}%;width:${(b[2]-b[0])*100}%;height:${(b[3]-b[1])*100}%"></span>`).join('');
+  const one = (b, cls) => `<span class="${cls}" style="left:${b[0]*100}%;top:${b[1]*100}%;width:${(b[2]-b[0])*100}%;height:${(b[3]-b[1])*100}%"></span>`;
+  return (ev.boxes || []).map(b => one(b, 'pbox')).join('') + (ev.vboxes || []).map(b => one(b, 'pbox vbox')).join('');
 }
 const PH = '<span class="ph"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h12l4-3v14l-4-3H3z"/></svg></span>';
 function renderStrip(){
   const el = $('#strip');
   if(S.strip === 'pic'){
     const evs = shownEvents();
-    if(!evs.length){ el.innerHTML = '<div class="empty">' + (S.filter === 'person' ? 'belum ada orang terdeteksi hari ini' : 'belum ada foto gerakan hari ini') + '</div>'; return; }
+    if(!evs.length){ el.innerHTML = '<div class="empty">' + (emptyText(true) || 'belum ada foto gerakan hari ini') + '</div>'; return; }
     el.innerHTML = evs.slice(0, 120).map(ev => { const i = S.events.indexOf(ev); return `
       <button type="button" class="grp${S.evSel === i ? ' on' : ''}" onclick="playEvent(${i})">
         <span class="thumb"><img loading="lazy" src="${esc(ev.pic)}" alt="">${boxesHtml(ev)}<span class="t">${esc(String(ev.time).slice(11, 19))}</span></span>
-        <span class="n">${ev.is_person ? 'orang · putar' : 'putar'}</span></button>`; }).join('');
+        <span class="n">${ev.is_person ? 'orang · putar' : ev.is_vehicle ? esc(ev.vehicle_label) + ' · putar' : 'putar'}</span></button>`; }).join('');
     return;
   }
   const hours = {};
@@ -841,19 +1090,20 @@ function evLabel(ev){
 }
 function evTitle(ev){
   if(ev.is_person) return 'Orang terdeteksi';
+  if(ev.is_vehicle) return 'Kendaraan terdeteksi';
   if(ev.person === 0) return 'Gerakan, tanpa orang';
   return 'Gerakan terdeteksi';            // not checked (no model / not backfilled)
 }
 function renderEvents(){
   const el = $('#evts');
   const evs = shownEvents();
-  if(!evs.length){ el.innerHTML = '<div class="empty">' + (S.filter === 'person' ? 'belum ada orang terdeteksi' : 'belum ada gerakan terdeteksi') + '</div>'; return; }
+  if(!evs.length){ el.innerHTML = '<div class="empty">' + (emptyText(false) || 'belum ada gerakan terdeteksi') + '</div>'; return; }
   el.innerHTML = evs.slice(0, 300).map(ev => { const i = S.events.indexOf(ev); return `
     <button type="button" class="ev${S.evSel === i ? ' on' : ''}${ev.is_person ? ' person' : ''}" onclick="playEvent(${i})">
       <span class="thumb"><img loading="lazy" src="${esc(ev.pic)}" alt="">${boxesHtml(ev)}</span>
       <span style="display:flex;flex-direction:column;min-width:0">
         <span class="et">${evTitle(ev)}</span>
-        <span class="es">${ev.is_person ? 'ada orang di foto' : esc(evLabel(ev))}</span>
+        <span class="es">${ev.is_person ? 'ada orang di foto' + (ev.is_vehicle ? ' · ' + esc(ev.vehicle_label) : '') : ev.is_vehicle ? esc(ev.vehicle_label) + ' di foto' : esc(evLabel(ev))}</span>
         <span class="es">${esc(String(ev.time || '?').slice(11, 19))}</span>
       </span></button>`; }).join('');
 }

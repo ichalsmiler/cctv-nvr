@@ -5,7 +5,8 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/opt/cctv/go2rtc -config /opt/cctv/go2rtc.yaml
+# go2rtc-cams.yaml holds the extra cameras added from the panel (camadmin.py)
+ExecStart=/opt/cctv/go2rtc -config /opt/cctv/go2rtc.yaml -config /opt/cctv/go2rtc-cams.yaml
 Restart=always
 RestartSec=5
 WorkingDirectory=/opt/cctv

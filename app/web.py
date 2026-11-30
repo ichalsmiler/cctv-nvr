@@ -38,6 +38,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cams  # noqa: E402
+import camadmin  # noqa: E402
+
+_camadmin_lock = threading.Lock()
 
 GO2RTC = os.environ.get("GO2RTC_URL", "http://127.0.0.1:1984")
 HLS_BASE = GO2RTC + "/api"
@@ -742,7 +745,10 @@ def motion_events(cam, limit=20, day=None):
                       "detail": e.get("detail"), "src": "lokal",
                       # None = not checked (no model / not backfilled yet)
                       "person": e.get("person"), "boxes": e.get("boxes") or [],
-                      "is_person": is_person(e)})
+                      "is_person": is_person(e),
+                      "vehicle": e.get("vehicle"), "vboxes": e.get("vboxes") or [],
+                      "vehicle_label": e.get("vehicle_label"),
+                      "is_vehicle": bool(e.get("vehicle_label"))})
     if items or day or not cam["legacy"]:
         return items
 
@@ -788,6 +794,125 @@ def panel_html():
 
 
 MANUAL_MARK = "/opt/cctv/manual-record"
+
+# ---- Telegram notification settings ------------------------------------------
+# Edited from the panel (Sistem -> Notifikasi Telegram). motion.py reads them
+# from notify.env at start, so saving restarts the motion units. The token is
+# never sent back to the browser in full.
+NOTIFY_ENV = os.environ.get("NOTIFY_ENV_FILE", "/opt/cctv/notify.env")
+NOTIFY_PAUSE = os.environ.get("NOTIFY_PAUSE_FILE", "/opt/cctv/notify-paused")
+_TOKEN_RE = re.compile(r"^\d{5,}:[A-Za-z0-9_-]{30,}$")
+_CHAT_RE = re.compile(r"^(-?\d{1,20}|@[A-Za-z0-9_]{5,64})$")
+
+
+def read_notify():
+    out = {}
+    try:
+        with open(NOTIFY_ENV) as fh:
+            for line in fh:
+                k, sep, v = line.strip().partition("=")
+                if sep and not k.startswith("#"):
+                    out[k.strip()] = v.strip()
+    except OSError:
+        pass
+    return out
+
+
+def notify_public():
+    env = read_notify()
+    tok = env.get("TELEGRAM_BOT_TOKEN", "")
+    try:
+        gap = int(float(env.get("NOTIFY_GAP") or 120))
+    except ValueError:
+        gap = 120
+    return {
+        "token_set": bool(tok),
+        "token_hint": (tok.split(":")[0] + ":…" + tok[-4:]) if tok else "",
+        "chat_id": env.get("TELEGRAM_CHAT_ID", ""),
+        "gap": gap,
+        "on": env.get("NOTIFY_ON", "person") or "person",
+        "enabled": not os.path.exists(NOTIFY_PAUSE),
+    }
+
+
+def write_notify(body):
+    """Validate and save the panel form, then restart motion. Raises ValueError."""
+    env = read_notify()
+    tok = str(body.get("token") or "").strip()
+    if tok:
+        if not _TOKEN_RE.match(tok):
+            raise ValueError("format token bot tidak dikenali (contoh 123456789:AAH…)")
+        env["TELEGRAM_BOT_TOKEN"] = tok
+    chat = str(body.get("chat_id") or "").strip()
+    if chat and not _CHAT_RE.match(chat):
+        raise ValueError("chat ID harus angka (grup diawali -) atau @namachannel")
+    env["TELEGRAM_CHAT_ID"] = chat
+    try:
+        gap = int(body.get("gap", 120))
+    except (TypeError, ValueError):
+        raise ValueError("jeda harus angka detik")
+    env["NOTIFY_GAP"] = str(max(10, min(gap, 3600)))
+    on = body.get("on", "person")
+    env["NOTIFY_ON"] = on if on in ("person", "vehicle", "both", "all") else "person"
+
+    keys = ["TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "NOTIFY_GAP", "NOTIFY_ON"]
+    lines = [f"{k}={env.get(k, '')}" for k in keys]
+    lines += [f"{k}={v}" for k, v in env.items() if k not in keys]
+    tmp = NOTIFY_ENV + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        fh.write("\n".join(lines) + "\n")
+    os.replace(tmp, NOTIFY_ENV)
+
+    if body.get("enabled", True):
+        try:
+            os.remove(NOTIFY_PAUSE)
+        except FileNotFoundError:
+            pass
+    else:
+        open(NOTIFY_PAUSE, "a").close()
+
+    for unit in sorted({c["motion_unit"] for c in CAMS if c.get("motion_unit")}):
+        subprocess.run(["systemctl", "restart", unit], capture_output=True, timeout=30)
+    return notify_public()
+
+
+def tg_call(token, method, params=None):
+    """Call the Telegram Bot API. Returns (ok, result-or-error-text)."""
+    if not token:
+        return False, "token bot belum diisi"
+    data = urllib.parse.urlencode(params or {}).encode() if params else None
+    try:
+        with urllib.request.urlopen(
+                f"https://api.telegram.org/bot{token}/{method}", data=data, timeout=15) as r:
+            j = json.loads(r.read().decode())
+    except urllib.error.HTTPError as e:
+        try:
+            j = json.loads(e.read().decode())
+        except Exception:
+            return False, f"Telegram HTTP {e.code}"
+    except Exception as e:
+        return False, f"tidak bisa menghubungi Telegram: {str(e)[:80]}"
+    if not j.get("ok"):
+        return False, j.get("description", "ditolak Telegram")
+    return True, j.get("result")
+
+
+def tg_chats(token):
+    """Chats that recently messaged the bot, for picking the chat ID."""
+    ok, res = tg_call(token, "getUpdates", {"limit": 100})
+    if not ok:
+        return ok, res
+    seen = {}
+    for u in res or []:
+        for key in ("message", "channel_post", "my_chat_member", "edited_message"):
+            ch = (u.get(key) or {}).get("chat")
+            if ch:
+                name = ch.get("title") or " ".join(
+                    x for x in (ch.get("first_name"), ch.get("last_name")) if x) \
+                    or ch.get("username") or str(ch["id"])
+                seen[ch["id"]] = {"id": str(ch["id"]), "name": name, "type": ch.get("type", "")}
+    return True, list(seen.values())
 
 # Areas the motion detector ignores; motion.py re-reads the file on change.
 MAX_ZONES = 20
@@ -1076,6 +1201,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(404, json.dumps({"error": "kamera tidak dikenal",
                                                "cameras": [c["id"] for c in CAMS]}))
 
+        if path == "/api/notify":
+            return self._send(200, json.dumps(notify_public()))
+        if path == "/api/cameras/manage":
+            return self._send(200, json.dumps(camadmin.listing()))
         if path == "/api/cameras":
             return self._send(200, json.dumps({"items": [public_cam(c) for c in CAMS]}))
 
@@ -1218,6 +1347,63 @@ class Handler(BaseHTTPRequestHandler):
         u = urllib.parse.urlparse(self.path)
         path = u.path
         qs = urllib.parse.parse_qs(u.query)
+
+        if path in ("/api/cameras/save", "/api/cameras/delete", "/api/cameras/test"):
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                if n > 8192:
+                    raise ValueError("terlalu besar")
+                body = json.loads(self.rfile.read(n).decode("utf-8") or "{}")
+                if not isinstance(body, dict):
+                    raise ValueError("format salah")
+                if path == "/api/cameras/test":
+                    return self._send(200, json.dumps(camadmin.probe(body)))
+                with _camadmin_lock:
+                    if path == "/api/cameras/save":
+                        cid = camadmin.save(body)
+                        return self._send(200, json.dumps({"ok": True, "id": cid}))
+                    camadmin.remove(str(body.get("id") or ""))
+                    return self._send(200, json.dumps({"ok": True}))
+            except ValueError as e:
+                return self._send(400, json.dumps({"ok": False, "error": str(e)}))
+            except (OSError, subprocess.SubprocessError) as e:
+                return self._send(500, json.dumps({"ok": False, "error": str(e)[:160]}))
+
+        if path.startswith("/api/notify"):
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                if n > 4096:
+                    raise ValueError("terlalu besar")
+                body = json.loads(self.rfile.read(n).decode("utf-8") or "{}")
+                if not isinstance(body, dict):
+                    raise ValueError("format salah")
+            except (ValueError, TypeError) as e:
+                return self._send(400, json.dumps({"ok": False, "error": str(e)}))
+            saved = read_notify()
+            token = str(body.get("token") or "").strip() or saved.get("TELEGRAM_BOT_TOKEN", "")
+            if path == "/api/notify":
+                try:
+                    return self._send(200, json.dumps({"ok": True, **write_notify(body)}))
+                except ValueError as e:
+                    return self._send(400, json.dumps({"ok": False, "error": str(e)}))
+                except OSError as e:
+                    return self._send(500, json.dumps({"ok": False, "error": str(e)[:120]}))
+            if path == "/api/notify/chats":
+                ok, res = tg_chats(token)
+                if not ok:
+                    return self._send(200, json.dumps({"ok": False, "error": res}))
+                return self._send(200, json.dumps({"ok": True, "chats": res}))
+            if path == "/api/notify/test":
+                chat = str(body.get("chat_id") or "").strip() or saved.get("TELEGRAM_CHAT_ID", "")
+                if not chat:
+                    return self._send(200, json.dumps({"ok": False, "error": "chat ID belum diisi"}))
+                ok, res = tg_call(token, "sendMessage", {
+                    "chat_id": chat,
+                    "text": "✅ Tes notifikasi CCTV berhasil. Foto akan dikirim ke sini "
+                            "saat ada orang terdeteksi."})
+                return self._send(200, json.dumps({"ok": ok, "error": None if ok else res}))
+            return self._send(404, json.dumps({"error": "not found"}))
+
         cam = cam_from(qs)
         if cam is None:
             return self._send(404, json.dumps({"error": "kamera tidak dikenal"}))

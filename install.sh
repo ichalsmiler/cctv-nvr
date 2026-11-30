@@ -35,25 +35,41 @@ command -v ffmpeg  >/dev/null || die "ffmpeg not installed"
 command -v python3 >/dev/null || die "python3 not installed"
 
 # ------------------------------------------- person detection (optional) ----
-# YOLOX-nano on each motion photo (app/person.py). numpy speeds the motion
-# detector up too. Skip with PERSON=0; motion detection works without it.
+# YOLOX on each motion photo (app/person.py): people and vehicles. numpy
+# speeds the motion detector up too. Skip with PERSON=0; motion detection
+# works without it. PERSON_MODEL_NAME picks the model (person.py uses the most
+# accurate one present):
+#   yolox_s    640 px, most accurate, ~0.25 s/photo on 2 x86 cores (default)
+#   yolox_tiny 416 px, ~0.12 s/photo     yolox_nano 416 px, ~0.09 s (ARM STB)
 if [[ "${PERSON:-1}" == "1" ]]; then
-  log "person detection: numpy + onnxruntime + yolox_nano.onnx"
+  pm="${PERSON_MODEL_NAME:-yolox_s}"
+  case "$pm" in
+    yolox_s)    sum=c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063 ;;
+    yolox_tiny) sum=427cc366d34e27ff7a03e2899b5e3671425c262ea2291f88bb942bc1cc70b0f7 ;;
+    yolox_nano) sum=c789161ed43c8269fcd4e67c67eeeb4e80c622da2eb296a20bc6007bd18a0b7d ;;
+    *) die "PERSON_MODEL_NAME must be yolox_s, yolox_tiny or yolox_nano" ;;
+  esac
+  log "person/vehicle detection: numpy + onnxruntime + $pm.onnx"
+  command -v pip3 >/dev/null || apt-get install -y --no-install-recommends python3-pip >/dev/null
   pip3 install --break-system-packages --no-cache-dir -q numpy >/dev/null 2>&1 || true
   # --no-deps: onnxruntime's optional extras (sympy, coloredlogs, ...) are not
   # needed for inference and would cost space on a small root fs
-  pip3 install --break-system-packages --no-cache-dir -q --no-deps onnxruntime \
-    >/dev/null 2>&1 || log "  onnxruntime not installed; person detection stays off"
+  for i in 1 2 3; do
+    python3 -c "import onnxruntime" 2>/dev/null && break
+    pip3 install --break-system-packages --no-cache-dir -q --no-deps onnxruntime >/dev/null 2>&1 || sleep 3
+  done
+  python3 -c "import onnxruntime" 2>/dev/null || log "  onnxruntime not installed; person detection stays off"
   mkdir -p "$DEST/models"
-  model="$DEST/models/yolox_nano.onnx"
-  sum=c789161ed43c8269fcd4e67c67eeeb4e80c622da2eb296a20bc6007bd18a0b7d
+  model="$DEST/models/$pm.onnx"
   if ! echo "$sum  $model" | sha256sum -c --quiet 2>/dev/null; then
-    curl -fsSL -o "$model.part" \
-      https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_nano.onnx \
-      && echo "$sum  $model.part" | sha256sum -c --quiet \
-      && mv "$model.part" "$model" \
-      || { rm -f "$model.part"; log "  model download/checksum failed; person detection stays off"; }
+    curl -fsSL --retry 3 -o "$model.part"       "https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/$pm.onnx"       && echo "$sum  $model.part" | sha256sum -c --quiet       && mv "$model.part" "$model"       || { rm -f "$model.part"; log "  model download/checksum failed; person detection stays off"; }
   fi
+  # a smaller model left over from an earlier install would be ignored anyway
+  # (person.py prefers s > tiny > nano); remove the ones above the choice
+  case "$pm" in
+    yolox_tiny) rm -f "$DEST/models/yolox_s.onnx" ;;
+    yolox_nano) rm -f "$DEST/models/yolox_s.onnx" "$DEST/models/yolox_tiny.onnx" ;;
+  esac
 fi
 
 # ------------------------------------------------------------ go2rtc -------
@@ -107,11 +123,16 @@ CAM_PASS=$CAM_PASS
 ENV
 
 # Optional motion notifications (motion.py does nothing without both values).
+# The panel (Sistem -> Notifikasi Telegram) edits this file too, so a re-run
+# keeps it unless .env itself carries a token.
+if [[ -n "${TELEGRAM_BOT_TOKEN:-}" || ! -f "$DEST/notify.env" ]]; then
 cat > "$DEST/notify.env" <<ENV
 TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
 TELEGRAM_CHAT_ID=${TELEGRAM_CHAT_ID:-}
 NOTIFY_GAP=${NOTIFY_GAP:-120}
+NOTIFY_ON=${NOTIFY_ON:-person}
 ENV
+fi
 
 # Non-secret settings every service needs. Without this, HDD_MOUNT from .env
 # never reached recorder/motion/web/ptzd and they all silently used /mnt/hdd.
@@ -133,6 +154,12 @@ sed -e "s|CAM_USER|$(sedrep "$(urlenc "$CAM_USER")")|g" \
     -e "s|CAM_IP|$(sedrep "$CAM_IP")|g" \
     "$REPO_DIR/conf/go2rtc.yaml" > "$DEST/go2rtc.yaml"
 chmod 600 "$DEST/go2rtc.yaml"
+# Extra cameras added from the panel live in their own file (camadmin.py);
+# go2rtc.service loads it as a second -config. Never overwritten here.
+if [[ ! -f "$DEST/go2rtc-cams.yaml" ]]; then
+  printf 'streams: {}\n' > "$DEST/go2rtc-cams.yaml"
+fi
+chmod 600 "$DEST/go2rtc-cams.yaml"
 
 # ---------------------------------------------------------- nginx ----------
 log "configuring nginx for $PUBLIC_HOST"
@@ -163,6 +190,31 @@ for s in go2rtc cctv-web cctv-recorder cctv-motion cctv-ptzd; do
   systemctl restart "$s"
 done
 systemctl disable --now cctv-hls >/dev/null 2>&1 || true
+
+# Extra cameras (added in the panel, or restored by setup.sh from a backup):
+# start their motion / PTZ instances too.
+if [[ -f "$DEST/cameras.json" ]]; then
+  while read -r cid ptz; do
+    [[ -n "$cid" ]] || continue
+    log "camera $cid"
+    systemctl enable "cctv-motion@$cid" >/dev/null 2>&1 || true
+    systemctl restart "cctv-motion@$cid" || true
+    if [[ "$ptz" == "1" ]]; then
+      systemctl enable "cctv-ptzd@$cid" >/dev/null 2>&1 || true
+      systemctl restart "cctv-ptzd@$cid" || true
+    fi
+  done < <(python3 -c '
+import json, sys
+try:
+    raw = json.load(open(sys.argv[1]))
+except Exception:
+    raw = []
+raw = raw.get("cameras", []) if isinstance(raw, dict) else raw
+for c in raw:
+    if isinstance(c, dict) and not c.get("legacy") and c.get("id"):
+        print(c["id"], 1 if c.get("ptz", True) else 0)
+' "$DEST/cameras.json")
+fi
 
 # ------------------------------------------------------------- check -------
 sleep 3

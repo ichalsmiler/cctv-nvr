@@ -127,10 +127,34 @@ umur ≤ 0.5 s.
 
 ## Instalasi
 
+### Satu perintah (server Debian / Ubuntu baru)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ichalsmiler/cctv-nvr/main/setup.sh | sudo bash
+```
+
+`setup.sh` memasang git/curl/pip, mengunduh kode ke `/opt/cctv-src`, menanyakan
+IP + password kamera, login panel, folder rekaman dan zona waktu, lalu
+menjalankan `install.sh` (go2rtc, nginx, layanan, model YOLOX-S untuk orang dan
+kendaraan). Menjalankannya lagi = update ke versi terbaru, pengaturan tetap.
+
+**Pindah server** (kamera, password, Telegram, zona, posisi PTZ ikut; rekaman tidak):
+
+```bash
+sudo /opt/cctv-src/backup.sh                 # di server lama -> /root/cctv-backup-*.tar.gz
+scp /root/cctv-backup-*.tar.gz root@SERVER-BARU:/root/
+# di server baru: perintah curl di atas; backup terbaru di /root dipulihkan otomatis
+```
+
+Model deteksi bisa dipilih dengan `PERSON_MODEL_NAME=yolox_s|yolox_tiny|yolox_nano`
+(default `yolox_s`, paling akurat; `yolox_nano` untuk STB ARM yang lemah).
+
+### Manual
+
 Kebutuhan: Armbian/Debian di STB, HDD ter-mount, kamera Ezviz dengan RTSP aktif.
 
 ```bash
-git clone https://github.com/<user>/<repo>.git cctv
+git clone https://github.com/ichalsmiler/cctv-nvr.git cctv
 cd cctv
 cp .env.example .env
 $EDITOR .env          # isi IP kamera, password RTSP, password panel
