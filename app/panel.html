@@ -12,8 +12,6 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="CCTV">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <style>
 /* Tokens. Light by default; dark follows the OS (CCTV is often checked at night). */
 :root{
@@ -435,6 +433,7 @@ dialog.wide{width:min(900px,96vw)}
   <button type="button" class="pill light" style="margin-top:12px;width:100%;border:1px solid var(--line)" onclick="document.getElementById('sys').close();openZones()">Atur zona deteksi gerak…</button>
   <button type="button" class="pill light" style="margin-top:8px;width:100%;border:1px solid var(--line)" onclick="document.getElementById('sys').close();openCams()">Kelola kamera…</button>
   <button type="button" class="pill light" style="margin-top:8px;width:100%;border:1px solid var(--line)" onclick="document.getElementById('sys').close();openTg()">Notifikasi Telegram…</button>
+  <button type="button" class="pill light" style="margin-top:8px;width:100%;border:1px solid var(--line)" onclick="logout()">Keluar</button>
   <button type="button" class="dbtn" onclick="document.getElementById('sys').close()">Tutup</button>
 </dialog>
 
@@ -533,8 +532,21 @@ dialog.wide{width:min(900px,96vw)}
   </div>
 </dialog>
 
-<script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js"></script>
+<script src="/static/hls.min.js"></script>
 <script>
+// Session expired / logged out elsewhere: any API 401 goes back to the login page.
+(() => {
+  const f = window.fetch.bind(window);
+  window.fetch = async (...a) => {
+    const r = await f(...a);
+    if(r.status === 401 && String(a[0]).indexOf('/api/') >= 0 && String(a[0]).indexOf('/api/login') < 0) location.replace('/');
+    return r;
+  };
+})();
+async function logout(){
+  try{ await fetch('/api/logout', {method:'POST'}); }catch(_){}
+  location.replace('/');
+}
 const $ = s => document.querySelector(s);
 function msg(t){ $('#msg').textContent = t || ''; }
 function esc(s){ return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }

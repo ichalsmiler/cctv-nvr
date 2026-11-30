@@ -1625,6 +1625,11 @@ def main():
 
     srv = Server(SOCK, Handler)
     os.chmod(SOCK, 0o660)
+    try:   # the panel runs as user cctv and must reach this socket
+        import grp
+        os.chown(SOCK, 0, grp.getgrnam("cctv").gr_gid)
+    except (KeyError, OSError):
+        pass
     log(f"PTZ daemon listening on {SOCK}")
     try:
         srv.serve_forever()

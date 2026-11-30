@@ -21,7 +21,9 @@ Auth: HTTP Basic, user/pass from /opt/cctv/web.env
 import base64
 import datetime
 import glob
+import hashlib
 import hmac
+import secrets
 import json
 import os
 import re
@@ -58,11 +60,18 @@ PASSWORD = os.environ.get("CCTV_PASS", "")
 NO_AUTH = os.environ.get("CCTV_NO_AUTH") == "1"
 BRAND = "CCTV"
 
+PASS_HASH = os.environ.get("CCTV_PASS_HASH", "")
+
+
 def load_env():
-    global USER, PASSWORD
+    global USER, PASSWORD, PASS_HASH
     if not os.path.exists(ENV_FILE):
         return
-    with open(ENV_FILE, "r", encoding="utf-8") as fh:
+    try:
+        fh = open(ENV_FILE, "r", encoding="utf-8")
+    except OSError:
+        return
+    with fh:
         for line in fh:
             line = line.strip()
             if not line or line.startswith("#") or "=" not in line:
@@ -73,8 +82,188 @@ def load_env():
                 USER = v
             elif k.strip() == "CCTV_PASS":
                 PASSWORD = v
+            elif k.strip() == "CCTV_PASS_HASH":
+                PASS_HASH = v
 
 load_env()
+
+
+# ---- login ------------------------------------------------------------------
+# A login page with a session cookie instead of HTTP Basic: the password is
+# sent once (over HTTPS), stored only as a PBKDF2 hash in web.env, and
+# guessing is rate limited. Basic auth still works for scripts (ptz.py, curl)
+# and counts toward the same limit.
+SESSION_COOKIE = "cctv_session"
+SESSION_DAYS = 30
+SESSION_FILE = os.environ.get("CCTV_SESSIONS", "/var/lib/cctv/sessions.json")
+FAIL_WINDOW = 15 * 60      # seconds
+FAIL_MAX_IP = 5            # failures per IP in the window -> locked for the window
+FAIL_MAX_ALL = 30          # failures from everyone -> everyone locked (spread attacks)
+_sessions = {}             # sha256(token) -> expiry (epoch seconds)
+_fails = {}                # ip -> [timestamps]
+_auth_lock = threading.Lock()
+
+
+def hash_password(pw, iters=240000):
+    salt = secrets.token_bytes(16)
+    dk = hashlib.pbkdf2_hmac("sha256", pw.encode(), salt, iters)
+    return "pbkdf2_sha256${}${}${}".format(
+        iters, base64.b64encode(salt).decode(), base64.b64encode(dk).decode())
+
+
+def check_password(user, pw):
+    ok_u = hmac.compare_digest(user.encode(), USER.encode())
+    if PASS_HASH:
+        try:
+            algo, iters, salt, want = PASS_HASH.split("$")
+            dk = hashlib.pbkdf2_hmac("sha256", pw.encode(), base64.b64decode(salt), int(iters))
+            ok_p = algo == "pbkdf2_sha256" and hmac.compare_digest(dk, base64.b64decode(want))
+        except (ValueError, TypeError):
+            ok_p = False
+    else:
+        ok_p = bool(PASSWORD) and hmac.compare_digest(pw.encode(), PASSWORD.encode())
+    return ok_u and ok_p
+
+
+def _sessions_load():
+    try:
+        with open(SESSION_FILE) as fh:
+            data = json.load(fh)
+        now = time.time()
+        _sessions.update({k: v for k, v in data.items() if v > now})
+    except (OSError, ValueError):
+        pass
+
+
+def _sessions_save():
+    try:
+        os.makedirs(os.path.dirname(SESSION_FILE), exist_ok=True)
+        tmp = SESSION_FILE + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as fh:
+            json.dump(_sessions, fh)
+        os.replace(tmp, SESSION_FILE)
+    except OSError:
+        pass
+
+
+def session_new():
+    tok = secrets.token_urlsafe(32)
+    with _auth_lock:
+        now = time.time()
+        for k in [k for k, v in _sessions.items() if v <= now]:
+            del _sessions[k]
+        _sessions[hashlib.sha256(tok.encode()).hexdigest()] = now + SESSION_DAYS * 86400
+        _sessions_save()
+    return tok
+
+
+def session_ok(tok):
+    if not tok:
+        return False
+    exp = _sessions.get(hashlib.sha256(tok.encode()).hexdigest())
+    return bool(exp and exp > time.time())
+
+
+def session_end(tok):
+    if tok:
+        with _auth_lock:
+            if _sessions.pop(hashlib.sha256(tok.encode()).hexdigest(), None):
+                _sessions_save()
+
+
+def login_locked(ip):
+    """Seconds the IP must still wait, 0 when it may try."""
+    now = time.time()
+    with _auth_lock:
+        for k in list(_fails):
+            _fails[k] = [t for t in _fails[k] if now - t < FAIL_WINDOW]
+            if not _fails[k]:
+                del _fails[k]
+        mine = _fails.get(ip, [])
+        total = sum(len(v) for v in _fails.values())
+        if len(mine) >= FAIL_MAX_IP:
+            return int(FAIL_WINDOW - (now - mine[0])) + 1
+        if total >= FAIL_MAX_ALL:
+            return int(FAIL_WINDOW - (now - min(min(v) for v in _fails.values()))) + 1
+    return 0
+
+
+def login_failed(ip):
+    with _auth_lock:
+        _fails.setdefault(ip, []).append(time.time())
+    print(f"login gagal dari {ip}", flush=True)
+
+
+def login_ok(ip):
+    with _auth_lock:
+        _fails.pop(ip, None)
+
+
+_sessions_load()
+
+LOGIN_HTML = """<!doctype html><html lang="id"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Masuk · CCTV</title>
+<link rel="manifest" href="/manifest.webmanifest"><link rel="icon" href="/icon-192.png">
+<style>
+:root{--bg:#F1F2F4;--card:#fff;--ink:#111316;--muted:#5A606A;--line:#E3E5E8;--bad:#C62828}
+@media(prefers-color-scheme:dark){:root{--bg:#0E1013;--card:#17191D;--ink:#E8EAED;--muted:#9AA1AB;--line:#2A2D33;--bad:#FF8A80}}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
+background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;padding:20px}
+form{background:var(--card);border-radius:18px;padding:26px;width:min(360px,100%);box-shadow:0 1px 3px rgba(0,0,0,.08)}
+h1{margin:0 0 4px;font-size:20px}p{margin:0 0 18px;color:var(--muted);font-size:13px}
+label{display:block;font-size:13px;font-weight:600;margin:12px 0 4px}
+input{width:100%;padding:11px 12px;border:1px solid var(--line);border-radius:10px;background:transparent;color:inherit;font:inherit}
+input:focus-visible,button:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+button{margin-top:18px;width:100%;padding:12px;border:0;border-radius:12px;background:var(--ink);color:var(--card);font:inherit;font-weight:700;cursor:pointer}
+button:disabled{opacity:.6;cursor:wait}#m{min-height:20px;margin-top:10px;font-size:13px;color:var(--bad)}
+</style></head><body>
+<form id="f" autocomplete="on">
+  <h1>CCTV</h1><p>Masuk untuk melihat kamera dan rekaman.</p>
+  <label for="u">Username</label><input id="u" name="username" autocomplete="username" required autofocus>
+  <label for="p">Password</label><input id="p" name="password" type="password" autocomplete="current-password" required>
+  <button id="b" type="submit">Masuk</button>
+  <div id="m" role="alert" aria-live="assertive"></div>
+</form>
+<script>
+document.getElementById('f').addEventListener('submit', async e => {
+  e.preventDefault();
+  const b = document.getElementById('b'), m = document.getElementById('m');
+  b.disabled = true; m.textContent = '';
+  try{
+    const r = await fetch('/api/login', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({user: document.getElementById('u').value, pass: document.getElementById('p').value})});
+    const j = await r.json().catch(() => ({}));
+    if(r.ok && j.ok){ location.replace('/'); return; }
+    m.textContent = j.error || 'Gagal masuk';
+  }catch(_){ m.textContent = 'Server tidak menjawab'; }
+  b.disabled = false; document.getElementById('p').select();
+});
+</script></body></html>"""
+
+
+# ---- root-only work ------------------------------------------------------------
+# cctv-web runs as the user `cctv`; the handful of root jobs go through the
+# sudo helper cctv-priv.py. Running as root (old installs, or the helper
+# itself importing this module with CCTV_PRIV=1) does the work in-process.
+PRIV_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cctv-priv.py")
+
+
+def as_root():
+    return os.geteuid() == 0 or os.environ.get("CCTV_PRIV") == "1"
+
+
+def priv(action, arg="", payload=None, timeout=90):
+    cmd = ["sudo", "-n", "/usr/bin/python3", PRIV_SCRIPT, action] + ([arg] if arg else [])
+    try:
+        r = subprocess.run(cmd, input=json.dumps(payload or {}), capture_output=True,
+                           text=True, timeout=timeout)
+        return json.loads(r.stdout)
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": "helper tidak menjawab (timeout)"}
+    except (OSError, ValueError):
+        err = (locals().get("r") and (r.stderr or "").strip()) or "helper gagal"
+        return {"ok": False, "error": err[-160:]}
 
 
 def http_get(url, timeout=8, headers=None):
@@ -124,8 +313,11 @@ def hls_start(cam):
         if hls_running(cam):
             return
         try:
-            subprocess.run(["systemctl", "start", cam["hls_unit"]],
-                           capture_output=True, timeout=20)
+            if as_root():
+                subprocess.run(["systemctl", "start", cam["hls_unit"]],
+                               capture_output=True, timeout=20)
+            else:
+                priv("hls-start", cam["id"], timeout=30)
         except Exception:
             pass
 
@@ -145,8 +337,11 @@ def hls_stop_if_idle():
             continue
         with _hls_lock:
             try:
-                subprocess.run(["systemctl", "stop", cam["hls_unit"]],
-                               capture_output=True, timeout=20)
+                if as_root():
+                    subprocess.run(["systemctl", "stop", cam["hls_unit"]],
+                                   capture_output=True, timeout=20)
+                else:
+                    priv("hls-stop", cam["id"], timeout=30)
             except Exception:
                 pass
 
@@ -756,9 +951,12 @@ def motion_events(cam, limit=20, day=None):
     if not os.path.exists(script):
         return []
     try:
-        r = subprocess.run(["python3", script, str(limit)],
-                           capture_output=True, text=True, timeout=40)
-        cloud = json.loads(r.stdout or "[]")
+        if as_root():
+            r = subprocess.run(["python3", script, str(limit)],
+                               capture_output=True, text=True, timeout=40)
+            cloud = json.loads(r.stdout or "[]")
+        else:   # events.py reads ezviz.env (root only)
+            cloud = priv("events", str(limit), timeout=50).get("items") or []
         for c in cloud:
             c["src"] = "cloud"
         return cloud
@@ -771,6 +969,7 @@ def motion_events(cam, limit=20, day=None):
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 PANEL_FILE = os.path.join(APP_DIR, "panel.html")
 # installable panel (see app/manifest.webmanifest, app/sw.js)
+HLS_JS = os.environ.get("CCTV_HLS_JS", "/opt/cctv/static/hls.min.js")
 PWA_FILES = {
     "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json"),
     "/sw.js": ("sw.js", "text/javascript; charset=utf-8"),
@@ -805,6 +1004,16 @@ _TOKEN_RE = re.compile(r"^\d{5,}:[A-Za-z0-9_-]{30,}$")
 _CHAT_RE = re.compile(r"^(-?\d{1,20}|@[A-Za-z0-9_]{5,64})$")
 
 
+def _group_cctv(path):
+    """chgrp cctv + 0640 when that group exists (files the panel must read)."""
+    try:
+        import grp
+        os.chown(path, 0, grp.getgrnam("cctv").gr_gid)
+        os.chmod(path, 0o640)
+    except (KeyError, OSError, ImportError):
+        pass
+
+
 def read_notify():
     out = {}
     try:
@@ -836,6 +1045,17 @@ def notify_public():
 
 
 def write_notify(body):
+    """Save the Telegram form; as `cctv` through the root helper."""
+    if as_root():
+        return write_notify_local(body)
+    j = priv("notify-save", "", body)
+    if not j.get("ok"):
+        raise ValueError(j.get("error") or "gagal menyimpan")
+    j.pop("ok", None)
+    return j
+
+
+def write_notify_local(body):
     """Validate and save the panel form, then restart motion. Raises ValueError."""
     env = read_notify()
     tok = str(body.get("token") or "").strip()
@@ -859,9 +1079,10 @@ def write_notify(body):
     lines = [f"{k}={env.get(k, '')}" for k in keys]
     lines += [f"{k}={v}" for k, v in env.items() if k not in keys]
     tmp = NOTIFY_ENV + ".tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o640)
     with os.fdopen(fd, "w") as fh:
         fh.write("\n".join(lines) + "\n")
+    _group_cctv(tmp)               # the panel (user cctv) reads it back
     os.replace(tmp, NOTIFY_ENV)
 
     if body.get("enabled", True):
@@ -934,6 +1155,16 @@ def read_zones(cam):
 
 
 def write_zones(cam, rects):
+    """Store the zones; as `cctv` through the root helper."""
+    if as_root():
+        return write_zones_local(cam, rects)
+    j = priv("zones", cam["id"], {"ignore": rects})
+    if not j.get("ok"):
+        raise ValueError(j.get("error") or "gagal menyimpan zona")
+    return j.get("ignore", [])
+
+
+def write_zones_local(cam, rects):
     """Validate [[x0,y0,x1,y1], ...] in 0..1 and store them atomically."""
     if not isinstance(rects, list) or len(rects) > MAX_ZONES:
         raise ValueError(f"maksimal {MAX_ZONES} zona")
@@ -1012,34 +1243,87 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
 
+    def _client_ip(self):
+        # nginx sets X-Real-IP; only trust it from the local proxy
+        if self.client_address[0] in ("127.0.0.1", "::1"):
+            return self.headers.get("X-Real-IP") or self.client_address[0]
+        return self.client_address[0]
+
+    def _cookie(self, name):
+        for part in (self.headers.get("Cookie") or "").split(";"):
+            k, _, v = part.strip().partition("=")
+            if k == name:
+                return v
+        return ""
+
     def _auth_ok(self):
         # Fail closed. This panel is published through the tunnel, so a missing
-        # web.env or an empty CCTV_PASS must lock it, not open it to everyone.
+        # web.env or an empty password must lock it, not open it to everyone.
         # Local development opts out explicitly with CCTV_NO_AUTH=1.
-        if not PASSWORD:
+        if not (PASSWORD or PASS_HASH):
             return NO_AUTH
+        if session_ok(self._cookie(SESSION_COOKIE)):
+            return True
         hdr = self.headers.get("Authorization", "")
         if not hdr.startswith("Basic "):
+            return False
+        ip = self._client_ip()
+        if login_locked(ip):
             return False
         try:
             raw = base64.b64decode(hdr[6:]).decode()
         except Exception:
             return False
         u, _, p = raw.partition(":")
-        ok_u = hmac.compare_digest(u.encode(), USER.encode())
-        ok_p = hmac.compare_digest(p.encode(), PASSWORD.encode())
-        return ok_u and ok_p
+        if check_password(u, p):
+            return True
+        login_failed(ip)
+        return False
 
     def _gate(self):
         """True when the request may proceed; otherwise the reply is sent."""
         if self._auth_ok():
             return True
-        if not PASSWORD and not NO_AUTH:
+        if not (PASSWORD or PASS_HASH) and not NO_AUTH:
             self._send(503, json.dumps({
-                "error": "CCTV_PASS belum diset di /opt/cctv/web.env"}))
+                "error": "password panel belum diset di /opt/cctv/web.env"}))
             return False
-        self._need_auth()
+        path = urllib.parse.urlparse(self.path).path
+        if self.command in ("GET", "HEAD") and path in ("/", "/login"):
+            self._send(200, LOGIN_HTML, "text/html; charset=utf-8")
+            return False
+        self._send(401, json.dumps({"error": "login", "login": "/"}))
         return False
+
+    def _login(self):
+        ip = self._client_ip()
+        wait = login_locked(ip)
+        if wait:
+            return self._send(429, json.dumps({
+                "ok": False, "error": f"Terlalu banyak percobaan. Coba lagi {wait // 60 + 1} menit lagi."}),
+                extra={"Retry-After": str(wait)})
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(min(n, 4096)).decode("utf-8") or "{}")
+            user, pw = str(body.get("user", "")), str(body.get("pass", ""))
+        except (ValueError, TypeError, AttributeError):
+            return self._send(400, json.dumps({"ok": False, "error": "format salah"}))
+        if not (PASSWORD or PASS_HASH) or not check_password(user, pw):
+            login_failed(ip)
+            time.sleep(1.0)                    # slows a guesser, not a person
+            return self._send(401, json.dumps({"ok": False, "error": "Username atau password salah"}))
+        login_ok(ip)
+        tok = session_new()
+        secure = "; Secure" if self.headers.get("X-Forwarded-Proto") == "https" else ""
+        cookie = (f"{SESSION_COOKIE}={tok}; Path=/; HttpOnly; SameSite=Strict; "
+                  f"Max-Age={SESSION_DAYS * 86400}{secure}")
+        print(f"login berhasil dari {ip}", flush=True)
+        return self._send(200, json.dumps({"ok": True}), extra={"Set-Cookie": cookie})
+
+    def _logout(self):
+        session_end(self._cookie(SESSION_COOKIE))
+        return self._send(200, json.dumps({"ok": True}), extra={
+            "Set-Cookie": f"{SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"})
 
     def _same_origin(self):
         """Reject cross-site POSTs (CSRF).
@@ -1189,10 +1473,17 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(data)
             return
 
+        if path == "/static/hls.min.js":
+            return self._serve_file(HLS_JS, "text/javascript; charset=utf-8")
+
+        # nginx auth_request for the go2rtc WebSocket: 204 = logged in
+        if path == "/api/auth":
+            return self._send(204, b"") if self._auth_ok() else self._send(401, b"")
+
         if not self._gate():
             return
 
-        if path == "/":
+        if path in ("/", "/login"):
             return self._send(200, panel_html(), "text/html; charset=utf-8")
 
         qs = urllib.parse.parse_qs(u.query)
@@ -1204,7 +1495,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/notify":
             return self._send(200, json.dumps(notify_public()))
         if path == "/api/cameras/manage":
-            return self._send(200, json.dumps(camadmin.listing()))
+            return self._send(200, json.dumps(
+                camadmin.listing() if as_root() else priv("cam-list")))
         if path == "/api/cameras":
             return self._send(200, json.dumps({"items": [public_cam(c) for c in CAMS]}))
 
@@ -1340,6 +1632,11 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(404, json.dumps({"error": "not found", "path": path}))
 
     def do_POST(self):
+        p0 = urllib.parse.urlparse(self.path).path
+        if p0 in ("/api/login", "/api/logout"):
+            if not self._same_origin():
+                return self._send(403, json.dumps({"error": "permintaan lintas situs ditolak"}))
+            return self._login() if p0 == "/api/login" else self._logout()
         if not self._gate():
             return
         if not self._same_origin():
@@ -1356,6 +1653,14 @@ class Handler(BaseHTTPRequestHandler):
                 body = json.loads(self.rfile.read(n).decode("utf-8") or "{}")
                 if not isinstance(body, dict):
                     raise ValueError("format salah")
+                if not as_root():
+                    act = {"/api/cameras/test": "cam-test", "/api/cameras/save": "cam-save",
+                           "/api/cameras/delete": "cam-delete"}[path]
+                    j = priv(act, "", body, timeout=120)
+                    code = 400 if (not j.get("ok") and j.get("bad_request")) else 200
+                    if act == "cam-test":
+                        code = 200
+                    return self._send(code, json.dumps(j))
                 if path == "/api/cameras/test":
                     return self._send(200, json.dumps(camadmin.probe(body)))
                 with _camadmin_lock:
@@ -1477,6 +1782,10 @@ class Handler(BaseHTTPRequestHandler):
             mode = path[len("/api/record/"):]
             if not os.path.exists("/opt/cctv/recmanual.sh"):
                 return self._send(500, json.dumps({"ok": False, "error": "helper missing"}))
+            if mode not in ("on", "off"):
+                return self._send(400, json.dumps({"ok": False, "error": "mode harus on/off"}))
+            if not as_root():
+                return self._send(200, json.dumps(priv("record", mode)))
             r = subprocess.run(["/opt/cctv/recmanual.sh", mode],
                               capture_output=True, text=True, timeout=25)
             return self._send(200, json.dumps({"ok": r.returncode == 0,

@@ -29,7 +29,7 @@ log "installing dependencies"
 if command -v apt-get >/dev/null; then
   apt-get update -qq
   apt-get install -y --no-install-recommends \
-    ffmpeg python3 nginx apache2-utils curl
+    ffmpeg python3 nginx curl openssl sudo
 fi
 command -v ffmpeg  >/dev/null || die "ffmpeg not installed"
 command -v python3 >/dev/null || die "python3 not installed"
@@ -101,11 +101,45 @@ for f in "$REPO_DIR"/app/*; do
 done
 mkdir -p "$DEST/static"
 
+# hls.js (HLS fallback for iOS) served from this box, not a CDN: a CDN script
+# would run inside the logged-in panel. Pinned version + checksum.
+hls="$DEST/static/hls.min.js"
+hls_sum=484054e8cd03d3f6d1781fb7f402bdc318d8a4c527f933a95c624e27cc9a9470
+if ! echo "$hls_sum  $hls" | sha256sum -c --quiet 2>/dev/null; then
+  curl -fsSL --retry 3 -o "$hls.part" https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js     && echo "$hls_sum  $hls.part" | sha256sum -c --quiet && mv "$hls.part" "$hls"     || { rm -f "$hls.part"; log "  hls.js download failed; iPhone/Safari live view falls back to nothing"; }
+fi
+chmod 644 "$hls" 2>/dev/null || true
+
+# ------------------------------------------------- the panel's own user ----
+# cctv-web runs as `cctv`, not root. Root jobs go through cctv-priv.py, the
+# only command its sudoers rule allows.
+if ! id cctv >/dev/null 2>&1; then
+  log "creating system user cctv"
+  useradd --system --home-dir /var/lib/cctv --shell /usr/sbin/nologin cctv
+fi
+install -d -o cctv -g cctv -m 0700 /var/lib/cctv
+cat > /etc/sudoers.d/cctv <<'SUDO'
+# CCTV panel (user cctv): only the root helper, nothing else.
+Defaults:cctv !requiretty
+cctv ALL=(root) NOPASSWD: /usr/bin/python3 /opt/cctv/cctv-priv.py *
+SUDO
+chmod 440 /etc/sudoers.d/cctv
+visudo -cf /etc/sudoers.d/cctv >/dev/null || { rm -f /etc/sudoers.d/cctv; die "sudoers rule invalid"; }
+# Files the panel writes itself (snapshots, playback cache).
+install -d -o cctv -g cctv -m 0755 "$HDD_MOUNT/cctv/snap" "$HDD_MOUNT/cctv/playcache"
+chown -R cctv:cctv "$HDD_MOUNT/cctv/snap" "$HDD_MOUNT/cctv/playcache"
+
 # ----------------------------------------------------------- secrets -------
+# The panel password is stored only as a PBKDF2 hash (web.py checks it).
 umask 077
+pw_hash=$(CCTV_PASS="$CCTV_PASS" python3 -c '
+import base64, hashlib, os
+salt = os.urandom(16)
+dk = hashlib.pbkdf2_hmac("sha256", os.environ["CCTV_PASS"].encode(), salt, 240000)
+print("pbkdf2_sha256$240000$" + base64.b64encode(salt).decode() + "$" + base64.b64encode(dk).decode())')
 cat > "$DEST/web.env" <<ENV
 CCTV_USER=$CCTV_USER
-CCTV_PASS=$CCTV_PASS
+CCTV_PASS_HASH=$pw_hash
 ENV
 
 cat > "$DEST/ezviz.env" <<ENV
@@ -133,6 +167,11 @@ NOTIFY_GAP=${NOTIFY_GAP:-120}
 NOTIFY_ON=${NOTIFY_ON:-person}
 ENV
 fi
+
+# The panel (user cctv) reads these; nobody else may.
+for f in web.env notify.env; do
+  chown root:cctv "$DEST/$f" && chmod 640 "$DEST/$f"
+done
 
 # Non-secret settings every service needs. Without this, HDD_MOUNT from .env
 # never reached recorder/motion/web/ptzd and they all silently used /mnt/hdd.
@@ -163,11 +202,29 @@ chmod 600 "$DEST/go2rtc-cams.yaml"
 
 # ---------------------------------------------------------- nginx ----------
 log "configuring nginx for $PUBLIC_HOST"
-install -d /etc/nginx/sites-available /etc/nginx/sites-enabled
-# -i reads the password from stdin, so it never shows up in `ps`.
-printf '%s\n' "$CCTV_PASS" | htpasswd -ic /etc/nginx/cctv.htpasswd "$CCTV_USER" >/dev/null 2>&1
-chmod 640 /etc/nginx/cctv.htpasswd
-chgrp www-data /etc/nginx/cctv.htpasswd 2>/dev/null || true
+install -d /etc/nginx/sites-available /etc/nginx/sites-enabled /etc/nginx/snippets /etc/nginx/conf.d
+rm -f /etc/nginx/cctv.htpasswd                  # Basic auth is gone (login page)
+rm -f /etc/nginx/sites-enabled/default          # stock welcome page
+install -m 0644 "$REPO_DIR/conf/nginx-cctv-locations.conf" /etc/nginx/snippets/cctv-locations.conf
+install -m 0644 "$REPO_DIR/conf/nginx-cctv-headers.conf"   /etc/nginx/snippets/cctv-headers.conf
+install -m 0644 "$REPO_DIR/conf/nginx-cctv-limits.conf"    /etc/nginx/conf.d/cctv-limits.conf
+
+# HTTPS with a self-signed certificate (10 years) for the LAN. Browsers warn
+# once per device; put a real certificate in the same two files if the box
+# gets a domain. Kept across re-runs.
+ssl=/etc/nginx/cctv-ssl
+if [[ ! -s "$ssl/cert.pem" || ! -s "$ssl/key.pem" ]]; then
+  log "creating self-signed HTTPS certificate"
+  install -d -m 0700 "$ssl"
+  san="DNS:localhost,IP:127.0.0.1"
+  if [[ "$PUBLIC_HOST" =~ ^[0-9.]+$ ]]; then san="IP:$PUBLIC_HOST,$san"; else san="DNS:$PUBLIC_HOST,$san"; fi
+  for ip in $(hostname -I 2>/dev/null); do
+    [[ "$ip" =~ ^[0-9.]+$ && "$ip" != "$PUBLIC_HOST" ]] && san="$san,IP:$ip"
+  done
+  openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj "/CN=$PUBLIC_HOST" \
+    -addext "subjectAltName=$san" -keyout "$ssl/key.pem" -out "$ssl/cert.pem" >/dev/null 2>&1
+  chmod 600 "$ssl/key.pem"
+fi
 
 sed "s|cctv.example.com|$PUBLIC_HOST|" \
   "$REPO_DIR/conf/nginx-cctv.conf" > "/etc/nginx/sites-available/$PUBLIC_HOST.conf"
@@ -230,4 +287,4 @@ log "local panel"
 curl -s -o /dev/null -w '  http://127.0.0.1:8090/ -> %{http_code}\n' \
   -u "$CCTV_USER:$CCTV_PASS" http://127.0.0.1:8090/ || true
 
-log "done. Panel: http://$PUBLIC_HOST/  (login $CCTV_USER)"
+log "done. Panel: https://$PUBLIC_HOST/  (login $CCTV_USER; self-signed certificate: accept the browser warning once)"

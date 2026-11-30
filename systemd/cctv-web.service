@@ -10,7 +10,20 @@ EnvironmentFile=-/opt/cctv/cctv.env
 ExecStart=/usr/bin/python3 /opt/cctv/web.py
 Restart=always
 RestartSec=5
-User=root
+# Not root: the few root jobs go through /opt/cctv/cctv-priv.py via sudo
+# (/etc/sudoers.d/cctv). NoNewPrivileges would block that sudo, so it is off.
+User=cctv
+Group=cctv
+StateDirectory=cctv
+StateDirectoryMode=0700
+Environment=CCTV_SESSIONS=/var/lib/cctv/sessions.json
+ProtectSystem=full
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=no
 Environment=CCTV_PORT=8090
 EnvironmentFile=-/opt/cctv/web.env
 StandardOutput=journal

@@ -165,7 +165,8 @@ chmod +x "$SRC/backup.sh" 2>/dev/null || true
 host=$(grep -E '^PUBLIC_HOST=' "$SRC/.env" | cut -d= -f2-)
 user=$(grep -E '^CCTV_USER=' "$SRC/.env" | cut -d= -f2-)
 echo
-log "$(c '1;32' 'selesai.') Buka http://$host/  (login: $user)"
+log "$(c '1;32' 'selesai.') Buka https://$host/  (login: $user)"
+echo "    Sertifikat HTTPS buatan sendiri: browser memberi peringatan sekali per perangkat, pilih lanjutkan."
 echo "    Kamera tambahan dan notifikasi Telegram: menu Sistem di panel."
 echo "    Backup pengaturan untuk pindah server: sudo $SRC/backup.sh"
 echo "    Update ke versi terbaru: jalankan perintah instalasi yang sama lagi."
