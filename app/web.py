@@ -204,40 +204,93 @@ _sessions_load()
 
 LOGIN_HTML = """<!doctype html><html lang="id"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Masuk · CCTV</title>
+<meta name="theme-color" content="#0E1013">
 <link rel="manifest" href="/manifest.webmanifest"><link rel="icon" href="/icon-192.png">
 <style>
-:root{--bg:#F1F2F4;--card:#fff;--ink:#111316;--muted:#5A606A;--line:#E3E5E8;--bad:#C62828}
-@media(prefers-color-scheme:dark){:root{--bg:#0E1013;--card:#17191D;--ink:#E8EAED;--muted:#9AA1AB;--line:#2A2D33;--bad:#FF8A80}}
-*{box-sizing:border-box}body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
-background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;padding:20px}
-form{background:var(--card);border-radius:18px;padding:26px;width:min(360px,100%);box-shadow:0 1px 3px rgba(0,0,0,.08)}
-h1{margin:0 0 4px;font-size:20px}p{margin:0 0 18px;color:var(--muted);font-size:13px}
-label{display:block;font-size:13px;font-weight:600;margin:12px 0 4px}
-input{width:100%;padding:11px 12px;border:1px solid var(--line);border-radius:10px;background:transparent;color:inherit;font:inherit}
-input:focus-visible,button:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
-button{margin-top:18px;width:100%;padding:12px;border:0;border-radius:12px;background:var(--ink);color:var(--card);font:inherit;font-weight:700;cursor:pointer}
-button:disabled{opacity:.6;cursor:wait}#m{min-height:20px;margin-top:10px;font-size:13px;color:var(--bad)}
+:root{--bg:#EEF0F3;--grid:rgba(17,19,22,.05);--card:#fff;--ink:#111316;--muted:#5A606A;--line:#DCDFE4;
+--field:#F6F7F9;--acc:#1F6FEB;--acc-ink:#fff;--bad:#C62828;--bad-bg:#FDECEC;--rec:#E5484D;--shadow:0 10px 40px rgba(17,19,22,.10)}
+@media(prefers-color-scheme:dark){:root{--bg:#0B0D10;--grid:rgba(255,255,255,.04);--card:#15181C;--ink:#E8EAED;--muted:#9AA1AB;
+--line:#2A2E35;--field:#0F1215;--acc:#4C8DFF;--acc-ink:#0B0D10;--bad:#FF8A80;--bad-bg:rgba(255,138,128,.10);--shadow:0 10px 40px rgba(0,0,0,.45)}}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;padding:24px 16px;
+background:var(--bg);background-image:linear-gradient(var(--grid) 1px,transparent 1px),linear-gradient(90deg,var(--grid) 1px,transparent 1px);
+background-size:32px 32px;color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+.card{position:relative;background:var(--card);border:1px solid var(--line);border-radius:20px;padding:28px 26px 24px;width:min(380px,100%);box-shadow:var(--shadow)}
+.head{display:flex;align-items:center;gap:14px;margin-bottom:22px}
+.logo{flex:none;width:48px;height:48px;border-radius:14px;display:grid;place-items:center;background:var(--ink);color:var(--card)}
+.logo svg{width:26px;height:26px}
+h1{margin:0;font-size:20px;line-height:1.2;letter-spacing:-.01em}
+.sub{margin:2px 0 0;color:var(--muted);font-size:13px}
+.live{position:absolute;top:18px;right:18px;display:flex;align-items:center;gap:6px;font-size:11px;font-weight:700;letter-spacing:.08em;color:var(--muted)}
+.live i{width:8px;height:8px;border-radius:50%;background:var(--rec);animation:blink 1.6s ease-in-out infinite}
+@keyframes blink{50%{opacity:.25}}
+@media(prefers-reduced-motion:reduce){.live i{animation:none}}
+label{display:block;font-size:13px;font-weight:600;margin:14px 0 6px}
+.field{position:relative}
+input{width:100%;height:46px;padding:0 14px;border:1px solid var(--line);border-radius:12px;background:var(--field);color:inherit;font:inherit}
+input:focus{outline:none;border-color:var(--acc);box-shadow:0 0 0 3px color-mix(in srgb,var(--acc) 25%,transparent)}
+.field input{padding-right:48px}
+.eye{position:absolute;top:3px;right:3px;width:40px;height:40px;border:0;border-radius:10px;background:transparent;color:var(--muted);cursor:pointer;display:grid;place-items:center}
+.eye:hover{color:var(--ink)}.eye svg{width:20px;height:20px}
+.eye:focus-visible,.go:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.caps{display:none;margin-top:6px;font-size:12px;color:var(--muted)}.caps.on{display:block}
+.go{margin-top:22px;width:100%;height:48px;border:0;border-radius:12px;background:var(--acc);color:var(--acc-ink);font:inherit;font-weight:700;cursor:pointer;
+display:flex;align-items:center;justify-content:center;gap:10px}
+.go:hover{filter:brightness(1.07)}.go:disabled{cursor:wait;filter:saturate(.6)}
+.spin{display:none;width:16px;height:16px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:rot .7s linear infinite}
+.go:disabled .spin{display:block}
+@keyframes rot{to{transform:rotate(360deg)}}
+#m{display:none;margin-top:14px;padding:10px 12px;border-radius:10px;background:var(--bad-bg);color:var(--bad);font-size:13px}
+#m.on{display:block}
+.foot{color:var(--muted);font-size:12px;display:flex;align-items:center;gap:6px}
+.foot svg{width:14px;height:14px}
 </style></head><body>
-<form id="f" autocomplete="on">
-  <h1>CCTV</h1><p>Masuk untuk melihat kamera dan rekaman.</p>
-  <label for="u">Username</label><input id="u" name="username" autocomplete="username" required autofocus>
-  <label for="p">Password</label><input id="p" name="password" type="password" autocomplete="current-password" required>
-  <button id="b" type="submit">Masuk</button>
+<form class="card" id="f" autocomplete="on" novalidate>
+  <div class="live" aria-hidden="true"><i></i>LIVE</div>
+  <div class="head">
+    <div class="logo" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7h11a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H3z"/><path d="m16 11 5-3v8l-5-3"/><circle cx="7.5" cy="12" r="1.6"/></svg></div>
+    <div><h1>CCTV</h1><p class="sub">Masuk untuk melihat kamera dan rekaman</p></div>
+  </div>
+  <label for="u">Username</label>
+  <input id="u" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus>
+  <label for="p">Password</label>
+  <div class="field">
+    <input id="p" name="password" type="password" autocomplete="current-password" required>
+    <button class="eye" id="e" type="button" aria-label="Tampilkan password" aria-pressed="false">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/><path id="slash" d="M4 4l16 16" style="display:none"/></svg>
+    </button>
+  </div>
+  <div class="caps" id="c">Caps Lock aktif</div>
+  <button class="go" id="b" type="submit"><span class="spin" aria-hidden="true"></span><span id="bt">Masuk</span></button>
   <div id="m" role="alert" aria-live="assertive"></div>
 </form>
+<div class="foot"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Koneksi terenkripsi · sesi berlaku 30 hari</div>
 <script>
-document.getElementById('f').addEventListener('submit', async e => {
+const $ = id => document.getElementById(id);
+const p = $('p'), m = $('m'), b = $('b');
+function msg(t){ m.textContent = t || ''; m.classList.toggle('on', !!t); }
+$('e').addEventListener('click', () => {
+  const show = p.type === 'password';
+  p.type = show ? 'text' : 'password';
+  $('e').setAttribute('aria-pressed', show);
+  $('e').setAttribute('aria-label', show ? 'Sembunyikan password' : 'Tampilkan password');
+  $('slash').style.display = show ? '' : 'none';
+  p.focus();
+});
+p.addEventListener('keyup', e => $('c').classList.toggle('on', !!(e.getModifierState && e.getModifierState('CapsLock'))));
+$('f').addEventListener('submit', async e => {
   e.preventDefault();
-  const b = document.getElementById('b'), m = document.getElementById('m');
-  b.disabled = true; m.textContent = '';
+  if(!$('u').value.trim() || !p.value){ msg('Isi username dan password'); return; }
+  b.disabled = true; $('bt').textContent = 'Memeriksa...'; msg('');
   try{
     const r = await fetch('/api/login', {method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({user: document.getElementById('u').value, pass: document.getElementById('p').value})});
+      body: JSON.stringify({user: $('u').value, pass: p.value})});
     const j = await r.json().catch(() => ({}));
-    if(r.ok && j.ok){ location.replace('/'); return; }
-    m.textContent = j.error || 'Gagal masuk';
-  }catch(_){ m.textContent = 'Server tidak menjawab'; }
-  b.disabled = false; document.getElementById('p').select();
+    if(r.ok && j.ok){ $('bt').textContent = 'Berhasil'; location.replace('/'); return; }
+    msg(j.error || 'Gagal masuk');
+  }catch(_){ msg('Server tidak menjawab. Periksa koneksi lalu coba lagi.'); }
+  b.disabled = false; $('bt').textContent = 'Masuk'; p.select();
 });
 </script></body></html>"""
 
