@@ -5,7 +5,7 @@ Isinya ringkasan kondisi terakhir supaya pekerjaan bisa dilanjutkan tanpa
 membaca ulang seluruh kode. **Tidak berisi password**: password ada di server
 (`/opt/cctv-src/.env`, root-only).
 
-Terakhir diperbarui: 2026-11-30.
+Terakhir diperbarui: 2026-12-01.
 
 ## Di mana semuanya
 
@@ -20,10 +20,25 @@ Terakhir diperbarui: 2026-11-30.
   `/home/smiler/.ssh/authorized_keys`.
 - Di server: sumber `/opt/cctv-src` (git, `-c safe.directory=/opt/cctv-src`),
   aplikasi terpasang `/opt/cctv`, pengaturan `/opt/cctv-src/.env`.
-- Panel: https://192.168.110.5/ (sertifikat self-signed, login user `admin`).
+- IP kedua: eth0 172.16.32.155/24 (DHCP, gateway 172.16.32.1). Route default
+  tetap di eth1, jadi balasan dari IP ini dipaksa keluar eth0 oleh
+  `/etc/network/if-up.d/cctv-eth0-route` (tabel 132, rule prio 1000). Tanpa
+  itu panel di 172.16.32.155 tidak bisa dibuka dari luar subnetnya.
+- Panel: https://192.168.110.5/ dan https://172.16.32.155/ (sertifikat
+  self-signed, login user `admin`; ganti password di Sistem -> Ganti password).
+- Akses publik: https://cctv.ichalsmiler.my.id/ lewat Cloudflare Tunnel yang
+  connector-nya di mesin LAIN (bukan nvr). Per 2026-12-01 hasilnya 502 dan
+  tidak ada koneksi yang sampai ke nvr; lihat tugas ditunda no. 4.
 - Kamera utama: Ezviz di 192.168.110.3 (3840x2160 + 1280x720, sudah H.264,
   GOP 1 dtk). Maksimal 2 sesi RTSP ke kamera ini.
+- Kamera `home`: Ezviz dual-lensa di 192.168.120.11, HEVC. Channel 101/102 =
+  lensa lebar diam (id `home`, PTZ mati), 201/202 = lensa PT (id `home-pt`,
+  PTZ nyala). Kamera ini menerima 4 sesi RTSP sekaligus.
 - Rekaman: `/mnt/hdd` masih di disk container (~0,5 GB/jam, cukup ~2 hari).
+  Mode rekam (always/motion/person) dan retensi ada di `/opt/cctv/record.json`
+  (panel: Sistem -> Pengaturan rekaman); default retensi = sampai disk penuh,
+  lalu `ensure_space()` menghapus yang terlama. Telegram per kamera:
+  `NOTIFY_CAMS` di notify.env.
 
 ## Instal / update / pindah server
 
@@ -72,3 +87,7 @@ Terakhir diperbarui: 2026-11-30.
    Proxmox (`pct set 113 -mp0 ...`) dijalankan user; lalu pindahkan rekaman
    dan cek retensi 14 hari.
 3. Tes `setup.sh` di CT Debian yang benar-benar baru (baru dites mode update).
+4. Cloudflare Tunnel (502). Saran: pasang cloudflared di nvr, Service di
+   dashboard `http://localhost:80` (nginx tidak me-redirect 127.0.0.1), mode
+   `--protocol http2` (README). Token dijalankan user sendiri:
+   `sudo cloudflared service install <TOKEN>`; matikan connector lama.
