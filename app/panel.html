@@ -434,6 +434,7 @@ dialog.wide{width:min(900px,96vw)}
   <button type="button" class="pill light" style="margin-top:8px;width:100%;border:1px solid var(--line)" onclick="document.getElementById('sys').close();openCams()">Kelola kamera…</button>
   <button type="button" class="pill light" style="margin-top:8px;width:100%;border:1px solid var(--line)" onclick="document.getElementById('sys').close();openRec()">Pengaturan rekaman…</button>
   <button type="button" class="pill light" style="margin-top:8px;width:100%;border:1px solid var(--line)" onclick="document.getElementById('sys').close();openTg()">Notifikasi Telegram…</button>
+  <button type="button" class="pill light" style="margin-top:8px;width:100%;border:1px solid var(--line)" onclick="document.getElementById('sys').close();openPw()">Ganti password…</button>
   <button type="button" class="pill light" style="margin-top:8px;width:100%;border:1px solid var(--line)" onclick="logout()">Keluar</button>
   <button type="button" class="dbtn" onclick="document.getElementById('sys').close()">Tutup</button>
 </dialog>
@@ -479,6 +480,26 @@ dialog.wide{width:min(900px,96vw)}
       <button type="submit" class="pill on" id="camSaveBtn">Simpan</button>
     </div>
     <button type="button" class="dbtn" id="camDelBtn" hidden style="color:#d33" onclick="camDelete()">Hapus kamera ini</button>
+  </form>
+</dialog>
+
+<dialog id="pwDlg" aria-labelledby="pwTitle">
+  <h2 id="pwTitle">Ganti password</h2>
+  <form class="tgf" onsubmit="event.preventDefault();pwSave()">
+    <input type="text" name="username" autocomplete="username" value="admin" hidden>
+    <label for="pwOld">Password lama</label>
+    <input id="pwOld" type="password" autocomplete="current-password" required>
+    <label for="pwNew">Password baru</label>
+    <input id="pwNew" type="password" autocomplete="new-password" minlength="6" maxlength="64" required>
+    <label for="pwNew2">Ulangi password baru</label>
+    <input id="pwNew2" type="password" autocomplete="new-password" minlength="6" maxlength="64" required>
+    <div class="muted" style="margin-top:6px">6-64 karakter, tanpa spasi, tanda kutip, \, $ atau `. Perangkat lain yang sedang login akan keluar.</div>
+    <div class="muted" id="pwMsg" role="status" aria-live="polite" style="min-height:18px;margin:10px 0 6px"></div>
+    <div class="zbar">
+      <span class="ml"></span>
+      <button type="button" class="pill light" style="border:1px solid var(--line)" onclick="$('#pwDlg').close()">Batal</button>
+      <button type="submit" class="pill on" id="pwSaveBtn">Simpan</button>
+    </div>
   </form>
 </dialog>
 
@@ -730,6 +751,21 @@ async function openTg(){
 // Recording mode (Sistem -> Pengaturan rekaman). recorder.py picks it up
 // within a minute; no restart.
 // ---------------------------------------------------------------------------
+// Panel password. The server checks the old one and signs out other devices.
+function pwSay(t, bad){ const m = $('#pwMsg'); m.textContent = t || ''; m.style.color = bad ? '#d33' : ''; }
+function openPw(){
+  ['#pwOld', '#pwNew', '#pwNew2'].forEach(k => $(k).value = '');
+  pwSay(''); $('#pwDlg').showModal(); $('#pwOld').focus();
+}
+async function pwSave(){
+  if($('#pwNew').value !== $('#pwNew2').value){ pwSay('Password baru dan ulangannya tidak sama', true); return; }
+  const btn = $('#pwSaveBtn'); btn.disabled = true; pwSay('Menyimpan…');
+  const j = await tgPost('/api/password', { old: $('#pwOld').value, new: $('#pwNew').value });
+  btn.disabled = false;
+  if(!j.ok){ pwSay(j.error || 'Gagal menyimpan', true); return; }
+  ['#pwOld', '#pwNew', '#pwNew2'].forEach(k => $(k).value = '');
+  pwSay('Password diganti. Pakai password baru saat login berikutnya.');
+}
 function recSay(t, bad){ const m = $('#recMsg'); m.textContent = t || ''; m.style.color = bad ? '#d33' : ''; }
 function recHint(){
   const m = $('#recMode').value;

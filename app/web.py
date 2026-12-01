@@ -1169,6 +1169,87 @@ def write_notify_local(body):
     return notify_public()
 
 
+# ---- panel password ------------------------------------------------------------
+# Sistem -> Ganti password. web.env gets the new PBKDF2 hash (what web.py
+# checks) and /opt/cctv-src/.env the plain value, because install.sh rebuilds
+# web.env from .env on every update and would otherwise bring the old
+# password back. .env is sourced by bash, hence the forbidden characters.
+SRC_ENV = os.environ.get("CCTV_SRC_ENV", "/opt/cctv-src/.env")
+_PW_BAD = re.compile(r"[\s'\"\\$`]")
+
+
+def check_new_password(pw):
+    if not 6 <= len(pw) <= 64:
+        raise ValueError("password baru harus 6-64 karakter")
+    if _PW_BAD.search(pw):
+        raise ValueError("password tidak boleh berisi spasi, tanda kutip, \\, $ atau `")
+
+
+def _set_env_line(path, key, value):
+    """Replace (or add) KEY=value in an env file, keeping owner and mode."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+        st = os.stat(path)
+    except FileNotFoundError:
+        lines, st = [], None
+    out, found = [], False
+    for ln in lines:
+        if ln.split("=", 1)[0].strip() == key:
+            if not found:
+                out.append(f"{key}={value}")
+            found = True
+        else:
+            out.append(ln)
+    if not found:
+        out.append(f"{key}={value}")
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(out) + "\n")
+    if st is not None:
+        try:
+            os.chown(tmp, st.st_uid, st.st_gid)
+        except OSError:
+            pass
+        os.chmod(tmp, st.st_mode & 0o777)
+    os.replace(tmp, path)
+
+
+def write_password_local(body):
+    pw = str(body.get("new") or "")
+    check_new_password(pw)
+    _set_env_line(ENV_FILE, "CCTV_PASS_HASH", hash_password(pw))
+    if os.path.isfile(SRC_ENV):
+        _set_env_line(SRC_ENV, "CCTV_PASS", f"'{pw}'")
+    return {}
+
+
+def change_password(old, new, keep_token):
+    """Check the old password, save the new one, sign out other devices."""
+    global PASS_HASH, PASSWORD
+    if not check_password(USER, old):
+        raise PermissionError("password lama salah")
+    check_new_password(new)
+    if new == old:
+        raise ValueError("password baru sama dengan yang lama")
+    if as_root():
+        write_password_local({"new": new})
+    else:
+        j = priv("pass-save", "", {"new": new})
+        if not j.get("ok"):
+            raise ValueError(j.get("error") or "gagal menyimpan")
+    PASSWORD, PASS_HASH = "", ""
+    load_env()
+    if not check_password(USER, new):          # never leave a half-changed state silently
+        raise OSError("password tersimpan tapi belum terbaca ulang; restart cctv-web")
+    keep = hashlib.sha256(keep_token.encode()).hexdigest() if keep_token else None
+    with _auth_lock:
+        for k in [k for k in _sessions if k != keep]:
+            del _sessions[k]
+        _sessions_save()
+
+
 # ---- recording mode ------------------------------------------------------------
 # Sistem -> Rekaman. recorder.py re-reads the file every minute (no restart).
 REC_SETTINGS = os.environ.get("CCTV_REC_SETTINGS", "/opt/cctv/record.json")
@@ -1800,6 +1881,32 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as e:
                 return self._send(400, json.dumps({"ok": False, "error": str(e)}))
             except (OSError, subprocess.SubprocessError) as e:
+                return self._send(500, json.dumps({"ok": False, "error": str(e)[:160]}))
+
+        if path == "/api/password":
+            ip = self._client_ip()
+            wait = login_locked(ip)
+            if wait:
+                return self._send(429, json.dumps({
+                    "ok": False, "error": f"Terlalu banyak percobaan. Coba lagi {wait // 60 + 1} menit lagi."}))
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                if n > 4096:
+                    raise ValueError("terlalu besar")
+                body = json.loads(self.rfile.read(n).decode("utf-8") or "{}")
+                if not isinstance(body, dict):
+                    raise ValueError("format salah")
+                change_password(str(body.get("old") or ""), str(body.get("new") or ""),
+                                self._cookie(SESSION_COOKIE))
+                print(f"password panel diganti dari {ip}", flush=True)
+                return self._send(200, json.dumps({"ok": True}))
+            except PermissionError as e:
+                login_failed(ip)
+                time.sleep(1.0)
+                return self._send(400, json.dumps({"ok": False, "error": str(e)}))
+            except ValueError as e:
+                return self._send(400, json.dumps({"ok": False, "error": str(e)}))
+            except OSError as e:
                 return self._send(500, json.dumps({"ok": False, "error": str(e)[:160]}))
 
         if path == "/api/recsettings":
