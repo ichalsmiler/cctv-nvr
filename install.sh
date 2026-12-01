@@ -160,12 +160,15 @@ ENV
 # The panel (Sistem -> Notifikasi Telegram) edits this file too, so a re-run
 # keeps it unless .env itself carries a token.
 if [[ -n "${TELEGRAM_BOT_TOKEN:-}" || ! -f "$DEST/notify.env" ]]; then
+# the cameras chosen in the panel survive a token from .env
+keep_cams=$(grep '^NOTIFY_CAMS=' "$DEST/notify.env" 2>/dev/null || true)
 cat > "$DEST/notify.env" <<ENV
 TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
 TELEGRAM_CHAT_ID=${TELEGRAM_CHAT_ID:-}
 NOTIFY_GAP=${NOTIFY_GAP:-120}
 NOTIFY_ON=${NOTIFY_ON:-person}
 ENV
+[[ -n "$keep_cams" ]] && echo "$keep_cams" >> "$DEST/notify.env"
 fi
 
 # The panel (user cctv) reads these; nobody else may.

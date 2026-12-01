@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """CCTV recorder: every camera in cams.py, via go2rtc -> $HDD_MOUNT
 
-Writes segmented MP4 (2 min) continuously, per camera (see cams.py for where
+Writes segmented MP4 (2 min) continuously, per camera; in motion / person
+mode the janitor deletes the segments with no event near them (see cams.py for where
 each camera's folders are; the original camera keeps $HDD_MOUNT/cctv/rec):
 
 * ``rec/``     the main stream, the evidence copy, downloads.
@@ -26,6 +27,7 @@ trailer.
 """
 import datetime
 import glob
+import json
 import os
 import signal
 import subprocess
@@ -49,8 +51,37 @@ for _c in CAMS:
     if REC_SUB:
         STREAMS.append((f"{_c['id']}:sub", f"{RELAY}/{_c['streams']['sub']}", _c["rec_sub_dir"]))
 SEG_SECONDS = 120
-KEEP_DAYS = 14
 MIN_FREE_GB = 15
+
+# Panel settings (Sistem -> Rekaman), re-read on every janitor pass so saving
+# needs no restart:
+#   mode       always | motion | person  -- what is kept
+#   pre, post  seconds kept before / after each event (motion / person modes)
+#   keep_days  delete recordings older than this; 0 = keep until the disk is
+#              full, then ensure_space() deletes the oldest (loop recording)
+#   since      epoch when the mode last changed; older segments are never
+#              judged, so switching modes does not wipe the history
+REC_SETTINGS = os.environ.get("CCTV_REC_SETTINGS", "/opt/cctv/record.json")
+REC_DEFAULTS = {"mode": "always", "pre": 30, "post": 60, "keep_days": 0, "since": 0}
+
+
+def settings():
+    d = dict(REC_DEFAULTS)
+    try:
+        with open(REC_SETTINGS, encoding="utf-8") as fh:
+            got = json.load(fh)
+        if isinstance(got, dict):
+            d.update({k: got[k] for k in REC_DEFAULTS if k in got})
+    except (OSError, ValueError):
+        pass
+    if d["mode"] not in ("always", "motion", "person"):
+        d["mode"] = "always"
+    for k in ("pre", "post", "keep_days", "since"):
+        try:
+            d[k] = max(0, int(d[k]))
+        except (TypeError, ValueError):
+            d[k] = REC_DEFAULTS[k]
+    return d
 
 # ffmpeg repeats these for every packet of this camera; they say nothing new
 NOISE = ("Timestamps are unset", "Non-monotonic DTS", "PPS id out of range",
@@ -84,19 +115,20 @@ def _protected_dirs():
 
 
 def cleanup():
-    """Delete recordings older than KEEP_DAYS, then empty day folders.
+    """Delete recordings older than keep_days (0 = never), then empty day folders.
 
     This used to run only when ffmpeg (re)started or the service stopped --
     and ffmpeg runs for days -- so retention was effectively never applied.
     It now runs from janitor() every JANITOR_SECS.
     """
-    cutoff = time.time() - KEEP_DAYS * 86400
+    keep_days = settings()["keep_days"]
+    cutoff = time.time() - keep_days * 86400 if keep_days else 0
     deleted = 0
     keep_dirs = _protected_dirs()
     for root in REC_ROOTS:
         for path in glob.glob(os.path.join(root, "**", "*.mp4"), recursive=True):
             try:
-                if os.path.getmtime(path) < cutoff:
+                if cutoff and os.path.getmtime(path) < cutoff:
                     os.remove(path)
                     deleted += 1
             except OSError:
@@ -111,14 +143,14 @@ def cleanup():
             except OSError:
                 pass
     if deleted:
-        log(f"cleanup: removed {deleted} files older than {KEEP_DAYS} days")
+        log(f"cleanup: removed {deleted} files older than {keep_days} days")
 
 
 def ensure_space():
     """Free disk space when it runs low, oldest material first.
 
     The old "emergency cleanup" only called cleanup(), which deletes nothing
-    younger than KEEP_DAYS: a disk that filled up sooner (the HDD also holds
+    younger than keep_days: a disk that filled up sooner (the HDD also holds
     ~228 GB of other data) simply stopped recording. Now, below MIN_FREE_GB:
       1. the playback cache (regenerated on demand),
       2. then the oldest recordings, one by one,
@@ -168,15 +200,100 @@ def ensure_space():
     return removed
 
 
+_SEG_NAME = "%Y%m%d-%H%M%S.mp4"
+PRUNE_SECS = 60
+# Segments are judged once their keep window can no longer grow, and only
+# while their events are surely still in events.jsonl.
+PRUNE_HORIZON = 6 * 3600
+
+
+def _unit_active(unit):
+    try:
+        r = subprocess.run(["systemctl", "is-active", "--quiet", unit], timeout=5)
+        return r.returncode == 0
+    except Exception:
+        return False
+
+
+def _event_times(cam, mode, since):
+    """Timestamps of this camera's events that count for ``mode``."""
+    out = []
+    try:
+        with open(os.path.join(cam["motion_dir"], "events.jsonl"), encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    ev = json.loads(line)
+                except ValueError:
+                    continue
+                ts = ev.get("ts") or 0
+                if ts < since:
+                    continue
+                # "boxes" holds the people found above the detector threshold
+                if mode == "person" and not ev.get("boxes"):
+                    continue
+                out.append(ts)
+    except OSError:
+        pass
+    return out
+
+
+def prune_by_events(st):
+    """Motion / person mode: delete segments with no event near them.
+
+    ffmpeg keeps recording continuously; a finished segment is deleted when
+    no event of its camera falls in [start - post, end + pre]. That keeps the
+    seconds before an event (pre-roll) for free, which a recorder started by
+    the event could never have. If the camera's motion detector is not
+    running nothing is deleted: no detector must never mean no recording.
+    """
+    now = time.time()
+    pre, post = st["pre"], st["post"]
+    since = max(st["since"], now - PRUNE_HORIZON)
+    deleted = 0
+    for cam in CAMS:
+        unit = cam.get("motion_unit")
+        if not unit or not _unit_active(unit):
+            continue
+        events = sorted(_event_times(cam, st["mode"], since - post - SEG_SECONDS))
+        days = {datetime.date.fromtimestamp(t).isoformat() for t in (since, now)}
+        for root in (cam["rec_dir"], cam["rec_sub_dir"]):
+            for day in days:
+                for path in glob.glob(os.path.join(root, day, "*.mp4")):
+                    try:
+                        start = datetime.datetime.strptime(
+                            os.path.basename(path), _SEG_NAME).timestamp()
+                    except ValueError:
+                        continue
+                    end = start + SEG_SECONDS
+                    # not yet closed, or an event could still land in its window
+                    if start < since or end + pre + 90 > now:
+                        continue
+                    if any(start - post <= t <= end + pre for t in events):
+                        continue
+                    try:
+                        os.remove(path)
+                        deleted += 1
+                    except OSError:
+                        pass
+    if deleted:
+        log(f"mode {st['mode']}: {deleted} segmen tanpa kejadian dihapus")
+
+
 def janitor():
-    """Retention and disk space, every JANITOR_SECS while recording runs."""
+    """Retention, disk space and event pruning while recording runs."""
+    last_clean = 0
     while True:
         try:
+            st = settings()
+            if st["mode"] != "always":
+                prune_by_events(st)
             ensure_space()
-            cleanup()
+            if time.time() - last_clean >= JANITOR_SECS:
+                cleanup()
+                last_clean = time.time()
         except Exception as e:
             log(f"janitor error: {str(e)[:120]}")
-        time.sleep(JANITOR_SECS)
+        time.sleep(PRUNE_SECS)
 
 
 def ensure_day_dirs():
@@ -306,7 +423,7 @@ def main():
     signal.signal(signal.SIGTERM, shutdown)
     signal.signal(signal.SIGINT, shutdown)
     log(f"recorder service starting, streams={[s[0] for s in STREAMS]} "
-        f"seg={SEG_SECONDS}s keep={KEEP_DAYS}d")
+        f"seg={SEG_SECONDS}s settings={settings()}")
     wait_for_clock()
     threading.Thread(target=ensure_day_dirs, daemon=True).start()
     threading.Thread(target=janitor, daemon=True).start()

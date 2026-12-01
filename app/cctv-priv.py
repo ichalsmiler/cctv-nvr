@@ -15,6 +15,7 @@ Actions
   record on|off                       manual recording toggle (recmanual.sh)
   zones <cam>       {"ignore": [...]} motion ignore zones
   notify-save       {...}            Telegram settings (notify.env)
+  rec-save          {...}            recording mode (record.json)
   cam-list | cam-save | cam-delete | cam-test   camera management (camadmin)
   events <limit>                      Ezviz cloud events (reads ezviz.env)
 """
@@ -82,6 +83,8 @@ def main(argv):
     import web    # the validated implementations live there (CCTV_PRIV=1)
     if action == "zones":
         out({"ok": True, "ignore": web.write_zones_local(cam(), body().get("ignore", []))})
+    if action == "rec-save":
+        out({"ok": True, **web.write_rec_settings_local(body())})
     if action == "notify-save":
         out({"ok": True, **web.write_notify_local(body())})
 

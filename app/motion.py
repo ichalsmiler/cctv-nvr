@@ -188,6 +188,9 @@ TG_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 TG_CHAT = os.environ.get("TELEGRAM_CHAT_ID", "")
 NOTIFY_GAP = float(os.environ.get("NOTIFY_GAP", "120"))
 NOTIFY_PAUSE_FILE = os.environ.get("NOTIFY_PAUSE_FILE", "/opt/cctv/notify-paused")
+# Cameras that send (panel: Notifikasi Telegram). Unset = every camera.
+_NC = os.environ.get("NOTIFY_CAMS")
+NOTIFY_THIS_CAM = _NC is None or CAM["id"] in {x.strip() for x in _NC.split(",")}
 
 try:
     import numpy as np   # ~100x faster frame scoring; present on the box
@@ -274,7 +277,7 @@ _last_notify = 0.0
 def notify(photo, caption):
     """Send the evidence photo to Telegram. Never raises, never blocks detection."""
     global _last_notify
-    if not (TG_TOKEN and TG_CHAT) or os.path.exists(NOTIFY_PAUSE_FILE):
+    if not (TG_TOKEN and TG_CHAT and NOTIFY_THIS_CAM) or os.path.exists(NOTIFY_PAUSE_FILE):
         return
     now = time.time()
     if now - _last_notify < NOTIFY_GAP:

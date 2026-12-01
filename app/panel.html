@@ -432,6 +432,7 @@ dialog.wide{width:min(900px,96vw)}
   </div>
   <button type="button" class="pill light" style="margin-top:12px;width:100%;border:1px solid var(--line)" onclick="document.getElementById('sys').close();openZones()">Atur zona deteksi gerak…</button>
   <button type="button" class="pill light" style="margin-top:8px;width:100%;border:1px solid var(--line)" onclick="document.getElementById('sys').close();openCams()">Kelola kamera…</button>
+  <button type="button" class="pill light" style="margin-top:8px;width:100%;border:1px solid var(--line)" onclick="document.getElementById('sys').close();openRec()">Pengaturan rekaman…</button>
   <button type="button" class="pill light" style="margin-top:8px;width:100%;border:1px solid var(--line)" onclick="document.getElementById('sys').close();openTg()">Notifikasi Telegram…</button>
   <button type="button" class="pill light" style="margin-top:8px;width:100%;border:1px solid var(--line)" onclick="logout()">Keluar</button>
   <button type="button" class="dbtn" onclick="document.getElementById('sys').close()">Tutup</button>
@@ -481,6 +482,38 @@ dialog.wide{width:min(900px,96vw)}
   </form>
 </dialog>
 
+<dialog id="recDlg" aria-labelledby="recTitle">
+  <h2 id="recTitle">Pengaturan rekaman</h2>
+  <form class="tgf" onsubmit="event.preventDefault();recSave()">
+    <label for="recMode">Simpan rekaman</label>
+    <select id="recMode" onchange="recHint()">
+      <option value="always">Terus-menerus (24 jam)</option>
+      <option value="motion">Hanya saat ada gerakan</option>
+      <option value="person">Hanya saat ada orang</option>
+    </select>
+    <div class="muted" id="recModeHint" style="margin-top:6px"></div>
+    <div class="tgrow" id="recWin">
+      <div style="flex:1"><label for="recPre">Sebelum kejadian (detik)</label><input id="recPre" type="number" min="0" max="600" step="10"></div>
+      <div style="flex:1"><label for="recPost">Sesudah kejadian (detik)</label><input id="recPost" type="number" min="0" max="600" step="10"></div>
+    </div>
+    <label for="recKeep">Hapus rekaman lama</label>
+    <select id="recKeep">
+      <option value="0">Saat disk penuh (rekam terus, timpa yang terlama)</option>
+      <option value="3">Setelah 3 hari</option>
+      <option value="7">Setelah 7 hari</option>
+      <option value="14">Setelah 14 hari</option>
+      <option value="30">Setelah 30 hari</option>
+    </select>
+    <div class="muted" style="margin-top:6px">Apa pun pilihannya, saat disk hampir penuh rekaman terlama otomatis dihapus supaya rekaman baru tetap tersimpan.</div>
+    <div class="muted" id="recMsg" role="status" aria-live="polite" style="min-height:18px;margin:10px 0 6px"></div>
+    <div class="zbar">
+      <span class="ml"></span>
+      <button type="button" class="pill light" style="border:1px solid var(--line)" onclick="$('#recDlg').close()">Batal</button>
+      <button type="submit" class="pill on" id="recSaveBtn">Simpan</button>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="tgDlg" aria-labelledby="tgTitle">
   <h2 id="tgTitle">Notifikasi Telegram</h2>
   <p class="muted" style="margin:0 0 12px">Foto bukti dikirim ke Telegram saat kamera mendeteksi orang. Buat bot lewat <b>@BotFather</b> (<code>/newbot</code>), lalu kirim satu pesan ke bot itu.</p>
@@ -503,6 +536,9 @@ dialog.wide{width:min(900px,96vw)}
       <option value="both">Ada orang atau kendaraan</option>
       <option value="all">Setiap gerakan</option>
     </select>
+
+    <label>Kamera yang dikirim</label>
+    <div id="tgCams" class="tgcams"></div>
 
     <label for="tgGap">Jeda minimal antar notifikasi (detik)</label>
     <input id="tgGap" type="number" min="10" max="3600" step="10" value="120">
@@ -658,7 +694,7 @@ function openSys(){
 }
 
 // ---------------------------------------------------------------------------
-// Telegram notification settings (global, not per camera). The server keeps
+// Telegram notification settings (global; the cameras that send are chosen). The server keeps
 // the token; the form only shows a hint and sends a new one when typed.
 // ---------------------------------------------------------------------------
 async function tgPost(p, body){
@@ -669,8 +705,11 @@ async function tgPost(p, body){
 }
 function tgSay(t, bad){ const m = $('#tgMsg'); m.textContent = t || ''; m.style.color = bad ? '#d33' : ''; }
 function tgForm(){
-  return { token: $('#tgToken').value.trim(), chat_id: $('#tgChat').value.trim(),
+  const f = { token: $('#tgToken').value.trim(), chat_id: $('#tgChat').value.trim(),
            on: $('#tgOn').value, gap: Number($('#tgGap').value || 120), enabled: $('#tgEnabled').checked };
+  const boxes = [...$('#tgCams').querySelectorAll('input')];
+  if(boxes.length) f.cams = boxes.filter(b => b.checked).map(b => b.value);
+  return f;
 }
 async function openTg(){
   tgSay(''); $('#tgChats').innerHTML = ''; $('#tgToken').value = '';
@@ -682,6 +721,42 @@ async function openTg(){
   $('#tgOn').value = j.on || 'person';
   $('#tgGap').value = j.gap || 120;
   $('#tgEnabled').checked = j.enabled !== false;
+  const on = new Set(j.cams || []);
+  $('#tgCams').innerHTML = (j.all_cams || []).map(c =>
+    `<label class="st" style="cursor:pointer;border:0;padding:6px 0"><span>${esc(c.name)}</span><input type="checkbox" value="${esc(c.id)}"${on.has(c.id) ? ' checked' : ''} style="width:20px;height:20px"></label>`).join('');
+}
+
+// ---------------------------------------------------------------------------
+// Recording mode (Sistem -> Pengaturan rekaman). recorder.py picks it up
+// within a minute; no restart.
+// ---------------------------------------------------------------------------
+function recSay(t, bad){ const m = $('#recMsg'); m.textContent = t || ''; m.style.color = bad ? '#d33' : ''; }
+function recHint(){
+  const m = $('#recMode').value;
+  $('#recWin').style.display = m === 'always' ? 'none' : '';
+  $('#recModeHint').textContent = m === 'always' ? 'Semua kamera merekam tanpa henti.'
+    : 'Kamera tetap merekam, tapi potongan 2 menit tanpa ' + (m === 'person' ? 'orang terdeteksi' : 'gerakan') +
+      ' dihapus beberapa menit kemudian. Jika deteksi gerak kamera mati, rekamannya tidak dihapus.';
+}
+async function openRec(){
+  recSay(''); $('#recDlg').showModal();
+  const j = await fetch('/api/recsettings').then(r => r.json()).catch(() => null);
+  if(!j){ recSay('Gagal memuat pengaturan', true); return; }
+  $('#recMode').value = j.mode || 'always';
+  $('#recPre').value = j.pre ?? 30; $('#recPost').value = j.post ?? 60;
+  const keep = String(j.keep_days ?? 0);
+  if(![...$('#recKeep').options].some(o => o.value === keep))
+    $('#recKeep').insertAdjacentHTML('beforeend', `<option value="${esc(keep)}">Setelah ${esc(keep)} hari</option>`);
+  $('#recKeep').value = keep;
+  recHint();
+}
+async function recSave(){
+  const btn = $('#recSaveBtn'); btn.disabled = true; recSay('Menyimpan…');
+  const j = await tgPost('/api/recsettings', { mode: $('#recMode').value, pre: Number($('#recPre').value || 0),
+    post: Number($('#recPost').value || 0), keep_days: Number($('#recKeep').value) });
+  btn.disabled = false;
+  if(!j.ok){ recSay(j.error || 'Gagal menyimpan', true); return; }
+  recSay('Tersimpan. Berlaku dalam 1 menit.');
 }
 async function tgFind(){
   tgSay('Mencari chat yang pernah mengirim pesan ke bot…');

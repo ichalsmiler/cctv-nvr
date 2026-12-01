@@ -1094,7 +1094,19 @@ def notify_public():
         "gap": gap,
         "on": env.get("NOTIFY_ON", "person") or "person",
         "enabled": not os.path.exists(NOTIFY_PAUSE),
+        # NOTIFY_CAMS absent = every camera (installs from before the option)
+        "cams": notify_cams(env),
+        "all_cams": [{"id": c["id"], "name": c["name"]} for c in CAMS],
     }
+
+
+def notify_cams(env=None):
+    env = read_notify() if env is None else env
+    ids = [c["id"] for c in CAMS]
+    if "NOTIFY_CAMS" not in env:
+        return ids
+    want = {x.strip() for x in env["NOTIFY_CAMS"].split(",") if x.strip()}
+    return [i for i in ids if i in want]
 
 
 def write_notify(body):
@@ -1127,9 +1139,15 @@ def write_notify_local(body):
     env["NOTIFY_GAP"] = str(max(10, min(gap, 3600)))
     on = body.get("on", "person")
     env["NOTIFY_ON"] = on if on in ("person", "vehicle", "both", "all") else "person"
+    if "cams" in body:
+        want = body.get("cams")
+        if not isinstance(want, list):
+            raise ValueError("daftar kamera salah")
+        ids = {c["id"] for c in CAMS}
+        env["NOTIFY_CAMS"] = ",".join(sorted(str(x) for x in want if str(x) in ids))
 
-    keys = ["TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "NOTIFY_GAP", "NOTIFY_ON"]
-    lines = [f"{k}={env.get(k, '')}" for k in keys]
+    keys = ["TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "NOTIFY_GAP", "NOTIFY_ON", "NOTIFY_CAMS"]
+    lines = [f"{k}={env.get(k, '')}" for k in keys if k != "NOTIFY_CAMS" or k in env]
     lines += [f"{k}={v}" for k, v in env.items() if k not in keys]
     tmp = NOTIFY_ENV + ".tmp"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o640)
@@ -1149,6 +1167,61 @@ def write_notify_local(body):
     for unit in sorted({c["motion_unit"] for c in CAMS if c.get("motion_unit")}):
         subprocess.run(["systemctl", "restart", unit], capture_output=True, timeout=30)
     return notify_public()
+
+
+# ---- recording mode ------------------------------------------------------------
+# Sistem -> Rekaman. recorder.py re-reads the file every minute (no restart).
+REC_SETTINGS = os.environ.get("CCTV_REC_SETTINGS", "/opt/cctv/record.json")
+REC_MODES = ("always", "motion", "person")
+
+
+def read_rec_settings():
+    d = {"mode": "always", "pre": 30, "post": 60, "keep_days": 0, "since": 0}
+    try:
+        with open(REC_SETTINGS, encoding="utf-8") as fh:
+            got = json.load(fh)
+        if isinstance(got, dict):
+            d.update({k: got[k] for k in d if k in got})
+    except (OSError, ValueError):
+        pass
+    return d
+
+
+def write_rec_settings(body):
+    if as_root():
+        return write_rec_settings_local(body)
+    j = priv("rec-save", "", body)
+    if not j.get("ok"):
+        raise ValueError(j.get("error") or "gagal menyimpan")
+    j.pop("ok", None)
+    return j
+
+
+def write_rec_settings_local(body):
+    """Validate and save the recording form. Raises ValueError (Indonesian)."""
+    cur = read_rec_settings()
+    mode = body.get("mode", cur["mode"])
+    if mode not in REC_MODES:
+        raise ValueError("mode rekam tidak dikenal")
+
+    def num(key, lo, hi):
+        try:
+            v = int(body.get(key, cur[key]))
+        except (TypeError, ValueError):
+            raise ValueError(f"{key} harus angka")
+        if not lo <= v <= hi:
+            raise ValueError(f"{key} harus {lo}-{hi}")
+        return v
+
+    new = {"mode": mode, "pre": num("pre", 0, 600), "post": num("post", 0, 600),
+           "keep_days": num("keep_days", 0, 365),
+           "since": int(time.time()) if mode != cur["mode"] else int(cur.get("since") or 0)}
+    tmp = REC_SETTINGS + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(new, fh)
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, REC_SETTINGS)
+    return new
 
 
 def tg_call(token, method, params=None):
@@ -1547,6 +1620,8 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/notify":
             return self._send(200, json.dumps(notify_public()))
+        if path == "/api/recsettings":
+            return self._send(200, json.dumps(read_rec_settings()))
         if path == "/api/cameras/manage":
             return self._send(200, json.dumps(
                 camadmin.listing() if as_root() else priv("cam-list")))
@@ -1726,6 +1801,20 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(400, json.dumps({"ok": False, "error": str(e)}))
             except (OSError, subprocess.SubprocessError) as e:
                 return self._send(500, json.dumps({"ok": False, "error": str(e)[:160]}))
+
+        if path == "/api/recsettings":
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                if n > 4096:
+                    raise ValueError("terlalu besar")
+                body = json.loads(self.rfile.read(n).decode("utf-8") or "{}")
+                if not isinstance(body, dict):
+                    raise ValueError("format salah")
+                return self._send(200, json.dumps({"ok": True, **write_rec_settings(body)}))
+            except ValueError as e:
+                return self._send(400, json.dumps({"ok": False, "error": str(e)}))
+            except OSError as e:
+                return self._send(500, json.dumps({"ok": False, "error": str(e)[:120]}))
 
         if path.startswith("/api/notify"):
             try:
